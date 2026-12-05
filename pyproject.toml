@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "browser-scout"
+version = "0.1.0"
+description = "有范围网页调查"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+browser-scout = "app.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
