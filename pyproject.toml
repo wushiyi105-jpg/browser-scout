@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "有范围网页调查"
 requires-python = ">=3.10"
 dependencies = []
+authors = [{name = "小米"}]
 
 [project.scripts]
 browser-scout = "app.cli:main"
