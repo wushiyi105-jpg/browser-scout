@@ -4,14 +4,24 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "browser-scout"
-version = "0.1.0"
-description = "有范围网页调查"
+version = "0.2.0"
+description = "带来源上限、出处证据、四项模型能力与逐次确认的限定来源调查工作台"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["cryptography>=42"]
 authors = [{name = "小米"}]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "playwright>=1.49", "ruff>=0.8"]
 
 [project.scripts]
 browser-scout = "app.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
