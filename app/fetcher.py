@@ -226,7 +226,8 @@ def fetch(
                 return _result("timeout", requested, current, error=f"超过 {timeout:g} 秒总时限", redirects=redirects)
             except Exception as exc:
                 return _result("failed", requested, current, http_status=http_status, error=str(exc)[:240], redirects=redirects)
-            if len(body) > max_bytes:                return _result(
+            if len(body) > max_bytes:
+                return _result(
                     "too_large",
                     requested,
                     current,

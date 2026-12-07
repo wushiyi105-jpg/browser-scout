@@ -245,6 +245,7 @@ def _checks(
     statuses = _fetch_counts(fetch_pool if fetch_pool is not None else selected)
     fetched = statuses.get("fetched", 0)
     manual = statuses.get("manual", 0)
+    total = len(fetch_pool) if fetch_pool is not None else count
     problems = sum(statuses.get(key, 0) for key in ("failed", "blocked", "unsupported", "too_large", "timeout", "skipped"))
     return [
         {"key": "limit", "label": "来源未超上限", "ok": count <= limit, "detail": f"{count}/{limit} 条"},
@@ -264,7 +265,7 @@ def _checks(
         {
             "key": "fetch",
             "label": "全部来源已读取或标为手工",
-            "ok": fetched > 0 and not problems,
+            "ok": fetched + manual == total and not problems,
             "detail": f"{fetched} 条已读取 / {manual} 条手工 / {problems} 条异常；批准站点 {len(allowed_origins)} 个",
         },
     ]
