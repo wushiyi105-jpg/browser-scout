@@ -219,7 +219,7 @@ def test_pending_rejects_config_and_context_drift(tmp_path):
     byok(store2)
     pending2 = create_pending(store2, record2)
     make_pack(store2, topic="另一个")
-    with pytest.raises(RuntimeError, match="上下文集合"):
+    with pytest.raises(RuntimeError, match="调查集合"):
         store2.claim_pending(pending2["id"], record2["id"])
     assert store2.get_pending(pending2["id"])["status"] == "error"
 

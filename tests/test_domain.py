@@ -50,7 +50,7 @@ class DomainTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "重复"):
             domain.create(
                 payload(
-                    "a | https://a.example | A | 摘要 | 3 | price=1\na | https://b.example | B | 摘要 | 3",
+                    "a | https://a.example | A | 摘要 | 3 | price=1\na | https://b.example | B | 摘要 | 3 | price=2",
                     limit="2",
                 )
             )
@@ -70,12 +70,12 @@ class DomainTests(unittest.TestCase):
             domain.act(record, "drop", {})
 
     def test_judge_flags_high_priority_exclusion_and_missing(self):
-        record = {"id": "r1", "result": domain.create(payload(SOURCES))}
+        record = {"id": "r1", "result": domain.create(payload(SOURCES, limit="1"))}
         judged = domain.local_output("judge", record, [record])
         self.assertEqual(judged["verdict"], "needs_review")
         self.assertEqual(judged["risk"], "medium")
         self.assertEqual(judged["confidence"], 0.86)
-        self.assertTrue(any(item["source_id"] == "crm-a" for item in judged["findings"]))
+        self.assertTrue(any(item["source_id"] == "crm-c" for item in judged["findings"]))
         clean = domain.create(payload(SOURCES, limit="3"))
         clean["selected"][0]["missing"] = []
         clean["selected"][1]["missing"] = []
@@ -114,7 +114,7 @@ class DomainTests(unittest.TestCase):
 
     def test_tools_reject_unknown_ids_and_tools(self):
         record = {"id": "r1", "result": domain.create(payload(SOURCES))}
-        detail = domain.run_tool(record, "source_detail", {"id": "crm-c"})
+        detail = domain.run_tool(record, "source_detail", {"id": "crm-a"})
         self.assertFalse(detail["source"]["selected"])
         with self.assertRaisesRegex(ValueError, "不存在"):
             domain.run_tool(record, "source_detail", {"id": "nope"})
@@ -133,9 +133,9 @@ class DomainTests(unittest.TestCase):
 
     def test_demo_is_self_contained(self):
         result = domain.demo()
-        self.assertEqual(result["status"], "rescouted")
-        self.assertEqual(result["limit"], 1)
-        self.assertEqual(result["selected_count"], 1)
+        self.assertEqual(result["action"]["status"], "rescouted")
+        self.assertEqual(result["action"]["limit"], 1)
+        self.assertEqual(result["action"]["selected_count"], 1)
 
 
 if __name__ == "__main__":

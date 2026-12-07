@@ -270,10 +270,6 @@ def main() -> None:
             pending_three = location.rsplit("/", 1)[-1]
             status, location, body = post(port, f"/app/ai/pending/{pending_three}/confirm", {"record_id": dirty})
             if status != 303:
-                raise AssertionError(f"observe third step failed: {status} {body[:200]}")
-            pending_four = location.rsplit("/", 1)[-1]
-            status, location, body = post(port, f"/app/ai/pending/{pending_four}/confirm", {"record_id": dirty})
-            if status != 303:
                 raise AssertionError(f"observe finish failed: {status} {body[:200]}")
             runs["observe"] = location.rsplit("/", 1)[-1]
 
@@ -286,10 +282,6 @@ def main() -> None:
                 raise AssertionError(f"clean observe first step failed: {status} {body[:200]}")
             clean_pending_two = location.rsplit("/", 1)[-1]
             status, location, body = post(port, f"/app/ai/pending/{clean_pending_two}/confirm", {"record_id": clean})
-            if status != 303:
-                raise AssertionError(f"clean observe second step failed: {status} {body[:200]}")
-            clean_pending_three = location.rsplit("/", 1)[-1]
-            status, location, body = post(port, f"/app/ai/pending/{clean_pending_three}/confirm", {"record_id": clean})
             if status != 303:
                 raise AssertionError(f"clean observe finish failed: {status} {body[:200]}")
             runs["observe_clean"] = location.rsplit("/", 1)[-1]
