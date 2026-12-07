@@ -22,7 +22,7 @@ MAX_BYTES = 65_536
 MAX_REDIRECTS = 3
 EXCERPT_CHARS = 320
 ALLOWED_TYPES = ("text/html", "application/xhtml+xml", "text/plain")
-USER_AGENT = "browser-scout/0.2.1 (+controlled source read)"
+USER_AGENT = "browser-scout/0.2.2 (+controlled source read)"
 
 STATUS_LABEL = {
     "fetched": "已读取",
@@ -132,6 +132,18 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _set_read_timeout(response: Any, remaining: float) -> None:
+    """Keep each body read inside the same total deadline as connect/redirect."""
+    raw = getattr(getattr(response, "fp", None), "raw", None)
+    sock = getattr(raw, "_sock", None)
+    if sock is None:
+        return
+    try:
+        sock.settimeout(max(0.001, remaining))
+    except OSError:
+        return
+
+
 def fetch(
     url: str,
     allowed_origins: Iterable[str],
@@ -152,6 +164,7 @@ def fetch(
     current = requested
     redirects = 0
     started = time.monotonic()
+    deadline = started + timeout
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     while True:
         try:
@@ -159,7 +172,7 @@ def fetch(
                 return _result("blocked", requested, current, error="目标站点不在用户批准的来源范围内", redirects=redirects)
         except ValueError as exc:
             return _result("blocked", requested, current, error=str(exc), redirects=redirects)
-        remaining = timeout - (time.monotonic() - started)
+        remaining = deadline - time.monotonic()
         if remaining <= 0:
             return _result("timeout", requested, current, error=f"超过 {timeout:g} 秒总时限", redirects=redirects)
         request = urllib.request.Request(
@@ -220,23 +233,62 @@ def fetch(
                     error=f"响应超过 {max_bytes} 字节上限",
                     redirects=redirects,
                 )
-            try:
-                body = response.read(max_bytes + 1)
-            except (socket.timeout, TimeoutError):
-                return _result("timeout", requested, current, error=f"超过 {timeout:g} 秒总时限", redirects=redirects)
-            except Exception as exc:
-                return _result("failed", requested, current, http_status=http_status, error=str(exc)[:240], redirects=redirects)
-            if len(body) > max_bytes:
-                return _result(
-                    "too_large",
-                    requested,
-                    current,
-                    http_status=http_status,
-                    content_type=content_type,
-                    bytes=len(body),
-                    error=f"响应超过 {max_bytes} 字节上限",
-                    redirects=redirects,
-                )
+            chunks: list[bytes] = []
+            received = 0
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return _result(
+                        "timeout",
+                        requested,
+                        current,
+                        http_status=http_status,
+                        content_type=content_type,
+                        bytes=received,
+                        error=f"超过 {timeout:g} 秒总时限",
+                        redirects=redirects,
+                    )
+                _set_read_timeout(response, remaining)
+                try:
+                    chunk = response.read1(min(4096, max_bytes + 1 - received))
+                except (socket.timeout, TimeoutError):
+                    return _result(
+                        "timeout",
+                        requested,
+                        current,
+                        http_status=http_status,
+                        content_type=content_type,
+                        bytes=received,
+                        error=f"超过 {timeout:g} 秒总时限",
+                        redirects=redirects,
+                    )
+                except Exception as exc:
+                    return _result(
+                        "failed",
+                        requested,
+                        current,
+                        http_status=http_status,
+                        content_type=content_type,
+                        bytes=received,
+                        error=str(exc)[:240],
+                        redirects=redirects,
+                    )
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                received += len(chunk)
+                if received > max_bytes:
+                    return _result(
+                        "too_large",
+                        requested,
+                        current,
+                        http_status=http_status,
+                        content_type=content_type,
+                        bytes=received,
+                        error=f"响应超过 {max_bytes} 字节上限",
+                        redirects=redirects,
+                    )
+            body = b"".join(chunks)
             if content_type and content_type not in ALLOWED_TYPES:
                 return _result(
                     "unsupported",

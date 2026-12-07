@@ -42,6 +42,24 @@ class SourceSite(BaseHTTPRequestHandler):
         elif self.path == "/slow":
             time.sleep(0.8)
             self._send(200, b"late")
+        elif self.path == "/drip":
+            body = b"<html><body>" + b"<p>slow drip</p>" * 60 + b"</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            for offset in range(0, len(body), 8):
+                try:
+                    self.wfile.write(body[offset : offset + 8])
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionAbortedError):
+                    break
+                time.sleep(0.05)
+        elif self.path == "/drip-redirect":
+            self.send_response(302)
+            self.send_header("Location", "/drip")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         else:
             self._send(404, b"unknown")
 
@@ -121,6 +139,27 @@ def test_fetch_reports_http_failure_timeout_size_and_type():
         assert binary["status"] == "unsupported"
         out = fetcher.fetch(base + "/ok", ["http://other.example"])
         assert out["status"] == "blocked"
+    finally:
+        site.shutdown()
+        site.server_close()
+
+
+def test_fetch_enforces_total_deadline_across_redirect_and_drip_body():
+    site = serve(SourceSite)
+    try:
+        base = f"http://127.0.0.1:{site.server_port}"
+        for path in ("/drip", "/drip-redirect"):
+            started = time.monotonic()
+            result = fetcher.fetch(base + path, [base], timeout=0.25)
+            elapsed = time.monotonic() - started
+            assert result["status"] == "timeout", (path, result)
+            assert "总时限" in result["error"]
+            assert 0.15 <= elapsed < 1.5, (path, elapsed)
+            assert result["http_status"] == 200
+            assert result["bytes"] > 0
+            assert result["sha256"] == ""
+        assert result["redirects"] == 1
+        assert result["final_url"].endswith("/drip")
     finally:
         site.shutdown()
         site.server_close()

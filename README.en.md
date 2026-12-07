@@ -34,7 +34,7 @@ The legacy `URL | title | snippet | attrs` form is accepted and receives generat
 
 ## Boundaries
 
-- Reads only approved origins (each source origin by default); GET only, manual redirects must stay in scope, 64 KiB and 4 s caps per read.
+- Reads only approved origins (each source origin by default); GET only, manual redirects must stay in scope, 64 KiB per read and one 4 s deadline shared by connect, redirects and chunked body reads. Platform-level waits such as DNS resolution are not claimed to be forcibly interruptible.
 - Fetched, manual, failed, blocked, unsupported and oversized sources are visibly distinct; manual input is never shown as verified.
 - No JavaScript execution, login, cookies, search-engine discovery or crawler behavior.
 - Comparison tables are limited to entered fields; gaps are explicit.

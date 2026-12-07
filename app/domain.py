@@ -13,7 +13,7 @@ from app import fetcher
 
 TITLE = "Browser Scout"
 TAGLINE = "把来源收进调查范围，读取批准页面，把 URL、取舍、缺失字段和原文证据留在同一条记录里。"
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 KIND = "scout_report"
 
 STATUS_LABEL = {

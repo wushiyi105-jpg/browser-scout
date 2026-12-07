@@ -236,7 +236,7 @@ def page_new(error: str = "", form: dict[str, str] | None = None) -> str:
 <label for="sources">来源</label><textarea id="sources" name="sources" required placeholder="crm-a | https://a.example/pricing | A CRM | 官方定价页 | 5 | price=99;seat=5&#10;crm-b | https://b.example/pricing | B CRM | 官方定价页 | 4 | price=120">{e(form.get('sources',''))}</textarea>
 <div class="hint">id | URL | 标题 | 摘要 | 优先级 1-5 | key=value;key=value。先按优先级、再按缺失字段少排序。</div>
 <label for="allow_origins">批准读取的站点（可选）</label><input id="allow_origins" name="allow_origins" maxlength="600" value="{e(form.get('allow_origins',''))}" placeholder="https://a.example, https://b.example">
-<div class="hint">留空时只批准来源 URL 自己的站点。读取只发 GET，不跟随批准范围外的重定向；单页最多 64 KiB、总时限 4 秒。</div>
+<div class="hint">留空时只批准来源 URL 自己的站点。读取只发 GET，不跟随批准范围外的重定向；单页最多 64 KiB，连接、重定向和正文分片共享同一 4 秒总时限。</div>
 <div class="actions" style="margin-top:18px"><button class="btn" type="submit">收拢并打开</button><a class="btn quiet" href="/app/packs">取消</a></div></section>
 <aside class="card"><h3>会被记录什么</h3><ul class="small muted"><li>采用与舍弃、原因、来源使用率</li><li>每条来源的 URL、摘要与缺失字段</li><li>实际读取 URL、时间、HTTP 状态、原文片段与 SHA-256</li><li>记录版本与更新时间</li><li>四项 AI 能力运行与工具步骤</li><li>BYOK 确认单与配置代际</li></ul>
 <div class="notice">网页读取只发生在你批准的站点内；未读取的来源始终标为“手工”，不会伪装成已核验。</div></aside></form>"""
@@ -291,7 +291,7 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
 <div class="actions"><form method="post" action="/app/packs/{e(record["id"])}/fetch" style="display:inline"><button class="btn amber small" type="submit">读取批准来源</button></form><a class="btn quiet small" href="/app/packs/{e(record["id"])}/export">导出 JSON</a><a class="btn ghost small" href="/app/packs">返回列表</a></div></div>
 {msg}<div class="meter" aria-label="来源使用率"><span style="width:{min(100, max(0, float(result.get('utilization',0))*100)):.1f}%"></span></div>
 <div class="pill-row" style="margin-top:12px">{checks}</div>
-<div class="notice"><b>读取范围：</b>{e("、".join(result.get("allowed_origins", [])) or "未设置")}。只发 GET，单页最多 64 KiB、总时限 4 秒；跨站重定向、非文本响应和 HTTP 失败都会保留为异常证据，不会写成“已读取”。</div>
+<div class="notice"><b>读取范围：</b>{e("、".join(result.get("allowed_origins", [])) or "未设置")}。只发 GET，单页最多 64 KiB，连接、重定向和正文分片共享同一 4 秒总时限；跨站重定向、非文本响应和 HTTP 失败都会保留为异常证据，不会写成“已读取”。</div>
 {pending_rows}
 <section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>四项能力</h2><span class="small muted">本地模式零外发；BYOK 先预览再确认</span></div>
 <div class="actions">{capabilities}</div>
