@@ -70,7 +70,9 @@ table{width:100%;border-collapse:collapse}
 th,td{text-align:left;padding:11px 10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere;word-break:break-word}
 th{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:750}
 tr:last-child td{border-bottom:0}
-.table-wrap{width:100%;overflow-x:auto}
+.table-wrap{width:100%;max-width:100%;overflow-x:auto}
+p,li,.notice,.hint{overflow-wrap:anywhere}
+.split>*{min-width:0}
 .meter{height:12px;border-radius:99px;background:#e7e1d3;overflow:hidden}
 .meter>span{display:block;height:100%;background:linear-gradient(90deg,var(--teal),#3a8a74)}
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
@@ -99,7 +101,7 @@ footer{border-top:1px solid var(--line);padding:22px 0;color:var(--muted);font-s
 .split{grid-template-columns:1fr}.sticky{position:static}.g3{grid-template-columns:1fr 1fr}}
 @media(max-width:680px){.wrap{width:min(100% - 24px,1180px)}.g2,.g3,.g4,.kpis{grid-template-columns:1fr}
 h1{font-size:36px}nav{width:100%;gap:10px;margin-left:0}nav a{font-size:13px}
-th,td{padding:9px 6px;font-size:13px}.cand-id{white-space:nowrap}.candidate-table th:nth-child(4),.candidate-table td:nth-child(4),.candidate-table th:nth-child(5),.candidate-table td:nth-child(5){display:none}}
+th,td{padding:9px 6px;font-size:13px}.cand-id{white-space:nowrap}.candidate-table th:nth-child(3),.candidate-table td:nth-child(3),.candidate-table th:nth-child(4),.candidate-table td:nth-child(4),.candidate-table th:nth-child(5),.candidate-table td:nth-child(5){display:none}}
 @media(max-width:380px){h1{font-size:32px}.card{padding:15px}.btn{padding:8px 11px}}
 """
 

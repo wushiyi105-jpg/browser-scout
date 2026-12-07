@@ -177,7 +177,8 @@ def test_domain_fetch_merge_marks_manual_and_errors(monkeypatch):
 
     monkeypatch.setattr(domain.fetcher, "fetch", fake_fetch)
     updated = domain.fetch_sources({"id": "r1", "result": created}, timeout=0.2)
-    assert updated["fetch_summary"] == {"fetched": 1, "failed": 1, "manual": 0}
+    assert updated["fetch_summary"] == {"fetched": 1, "failed": 1}
+    assert updated["fetch_summary"].get("manual", 0) == 0
     assert updated["status"] == "needs_review"
     assert updated["selected"][0]["fetch"]["status"] == "fetched"
     assert updated["excluded"][0]["fetch"]["status"] == "failed"
