@@ -36,6 +36,28 @@ jobs:
         run: python -m pytest tests -q --junitxml=junit-${{ matrix.python-version }}.xml
       - name: Demo flow
         run: python -m app.cli demo
+      - name: Test failure summary
+        if: failure()
+        run: |
+          python - <<'PY'
+          import glob
+          import os
+          import xml.etree.ElementTree as ET
+
+          lines = []
+          for name in sorted(glob.glob("junit-*.xml")):
+              root = ET.parse(name).getroot()
+              for case in root.iter("testcase"):
+                  for kind in ("failure", "error"):
+                      node = case.find(kind)
+                      if node is not None:
+                          lines.append(f"{name}::{case.get('classname')}::{case.get('name')}")
+                          lines.append((node.text or "")[:4000])
+          text = "\n".join(lines) or "no JUnit failure detail"
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
+              handle.write("### Test failures\n\n```\n" + text + "\n```\n")
+          PY
       - name: Upload JUnit
         if: always()
         uses: actions/upload-artifact@v4
@@ -75,7 +97,9 @@ jobs:
           python -m pip install -e ".[dev]"
           python -m playwright install --with-deps chromium
       - name: Capture UI evidence
-        run: python scripts/ui_evidence.py --out ui-evidence
+        run: |
+          set -o pipefail
+          python scripts/ui_evidence.py --out ui-evidence 2>&1 | tee ui-evidence.log
       - name: Verify evidence manifest
         run: |
           python - <<'PY'
@@ -108,3 +132,13 @@ jobs:
         with:
           name: ui-evidence
           path: ui-evidence
+      - name: UI failure summary
+        if: failure()
+        run: |
+          {
+            echo '### UI evidence failure'
+            echo '```'
+            tail -n 120 ui-evidence.log 2>/dev/null || true
+            echo '```'
+            ls -la ui-evidence 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
