@@ -170,9 +170,20 @@ def capture(
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(base + path, wait_until="networkidle")
     if check_overflow:
-        overflow = page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 2")
+        overflow = page.evaluate(
+            """
+            () => {
+              const limit = window.innerWidth + 2;
+              if (document.documentElement.scrollWidth <= limit) return [];
+              return [...document.querySelectorAll('body *')]
+                .filter(el => el.getBoundingClientRect().right > limit)
+                .slice(0, 12)
+                .map(el => `${el.tagName}.${el.className} right=${Math.round(el.getBoundingClientRect().right)} text=${(el.textContent || '').trim().slice(0, 40)}`);
+            }
+            """
+        )
         if overflow:
-            raise AssertionError(f"horizontal overflow at {width}px: {path}")
+            raise AssertionError(f"horizontal overflow at {width}px: {path} :: {overflow}")
     target = out / filename
     page.screenshot(path=str(target), full_page=True)
     data = target.read_bytes()
