@@ -63,7 +63,7 @@ class SyntheticModel(BaseHTTPRequestHandler):
                 }
             else:
                 content = {"action": "field_policy", "args": {}, "reason": "没有舍弃，核对字段规则"}
-        elif history[-1]["tool"] == "candidate_detail":
+        elif history[-1]["tool"] == "source_detail":
             content = {"action": "field_policy", "args": {}, "reason": "来源事实已读取，核对字段规则"}
         else:
             content = {"action": "finish", "args": {}, "reason": "工具结果已足够，结束观察"}
@@ -269,6 +269,10 @@ def main() -> None:
                 raise AssertionError(f"observe second step failed: {status} {body[:200]}")
             pending_three = location.rsplit("/", 1)[-1]
             status, location, body = post(port, f"/app/ai/pending/{pending_three}/confirm", {"record_id": dirty})
+            if status != 303:
+                raise AssertionError(f"observe third step failed: {status} {body[:200]}")
+            pending_four = location.rsplit("/", 1)[-1]
+            status, location, body = post(port, f"/app/ai/pending/{pending_four}/confirm", {"record_id": dirty})
             if status != 303:
                 raise AssertionError(f"observe finish failed: {status} {body[:200]}")
             runs["observe"] = location.rsplit("/", 1)[-1]
