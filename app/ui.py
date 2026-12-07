@@ -84,6 +84,7 @@ p,li,.notice,.hint{overflow-wrap:anywhere}
 .pack-row:last-child{border:0}
 .pack-row:hover{background:#faf8f2}
 .pill-row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.pill-row .chip{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 pre{white-space:pre-wrap;word-break:break-word;background:#f0ede4;border:1px solid var(--line);border-radius:10px;padding:12px;font-size:12px;overflow:auto;max-height:360px}
 details{border:1px solid var(--line);background:#fff;border-radius:12px;padding:10px 14px;margin:10px 0}
 summary{cursor:pointer;font-weight:650}
