@@ -82,7 +82,7 @@ jobs:
           import json
           from pathlib import Path
           m = json.loads(Path("ui-evidence/manifest.json").read_text(encoding="utf-8"))
-          assert m["version"] == "0.2.0"
+          assert m["version"] == "0.2.1"
           assert m["horizontal_overflow"] is False
           assert m["real_model_sent"] is False
           assert m["synthetic_model_calls"] > 0
@@ -93,7 +93,14 @@ jobs:
           assert all(item["path"] == "/v1/chat/completions" for item in m["synthetic_http_targets"]), m["synthetic_http_targets"]
           tools = m["observe_branches"]["excluded"]["tools"]
           assert tools == ["list_excluded", "source_detail", "field_policy", "finish"], tools
-          assert len(m["files"]) >= 21
+          fetch = m["fetch_evidence"]
+          assert fetch["summary"]["fetched"] == 2, fetch["summary"]
+          assert fetch["summary"]["failed"] == 1, fetch["summary"]
+          assert fetch["summary"]["blocked"] == 1, fetch["summary"]
+          assert fetch["sources"]["crm-a"]["sha256"], fetch["sources"]
+          assert "Alpha" in fetch["sources"]["crm-a"]["excerpt"]
+          assert fetch["sources"]["crm-d"]["status"] == "blocked"
+          assert len(m["files"]) >= 24
           print("evidence ok", len(m["files"]), m["synthetic_model_calls"])
           PY
       - name: Upload UI evidence

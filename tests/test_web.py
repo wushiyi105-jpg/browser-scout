@@ -1,12 +1,25 @@
 import http.client
 import threading
 import urllib.parse
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from app import domain, server
 from app.store import Store
+
+
+class ContentPage(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        body = b"<html><head><title>Fetched CRM</title></head><body><p>Fetched price 99 and seat 5</p></body></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        return
 
 
 def request(port, method, path, data=None):
@@ -64,7 +77,7 @@ def test_health_landing_and_help(live):
     assert b'"schema_version": 3' in body
     status, _, body = request(port, "GET", "/")
     assert status == 200 and b"Browser Scout" in body
-    assert b"Browser Scout 0.2.0" in body
+    assert b"Browser Scout 0.2.1" in body
     status, _, body = request(port, "GET", "/help")
     assert status == 200 and "键盘".encode() in body
 
@@ -143,6 +156,46 @@ def test_settings_byok_key_is_never_rendered(live):
     settings = store.public_settings()
     assert settings["has_key"] is True
     assert settings["key_fingerprint"]
+
+
+def test_fetch_route_records_evidence_and_export(live):
+    port, store = live
+    content = ThreadingHTTPServer(("127.0.0.1", 0), ContentPage)
+    threading.Thread(target=content.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{content.server_port}"
+        status, headers, body = request(
+            port,
+            "POST",
+            "/app/packs/create",
+            {
+                "topic": "可读取来源",
+                "source_limit": "1",
+                "fields": "price,seat",
+                "allow_origins": base,
+                "sources": f"crm-a | {base}/pricing | A CRM | 官方页 | 5 | price=99;seat=5",
+            },
+        )
+        assert status == 303, body[:300]
+        rid = headers["Location"].rsplit("/", 1)[-1]
+        status, location, body = request(port, "POST", f"/app/packs/{rid}/fetch", {})
+        assert status == 303, body[:300]
+        record = store.get(rid)
+        fetch = record["result"]["selected"][0]["fetch"]
+        assert fetch["status"] == "fetched"
+        assert "Fetched price" in fetch["excerpt"]
+        assert len(fetch["sha256"]) == 64
+        status, _, detail = request(port, "GET", f"/app/packs/{rid}")
+        assert status == 200 and "已读取".encode() in detail
+        status, _, evidence = request(port, "GET", f"/app/packs/{rid}/evidence/crm-a")
+        assert status == 200 and fetch["sha256"][:12].encode() in evidence
+        status, _, exported = request(port, "GET", f"/app/packs/{rid}/export")
+        assert status == 200 and fetch["sha256"].encode() in exported
+        assert b'"fetch_summary"' in exported
+        assert b"sk-" not in exported
+    finally:
+        content.shutdown()
+        content.server_close()
 
 
 def test_404_and_bad_record(live):

@@ -78,6 +78,57 @@ class SyntheticModel(BaseHTTPRequestHandler):
         return
 
 
+class SourcePage(BaseHTTPRequestHandler):
+    requests: list[str] = []
+    outside_port = 0
+
+    def _send(self, status: int, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        type(self).requests.append(self.path)
+        if self.path == "/alpha":
+            self._send(
+                200,
+                "<html><head><title>Alpha pricing</title></head><body><h1>Alpha CRM</h1>"
+                "<p>Official price is 99 per seat, minimum 5 seats. This sentence is the retrievable evidence.</p></body></html>".encode(),
+            )
+        elif self.path == "/beta":
+            self._send(
+                200,
+                "<html><head><title>Beta pricing</title></head><body><h1>Beta CRM</h1>"
+                "<p>Official price is 120 per seat, minimum 6 seats. Beta evidence excerpt.</p></body></html>".encode(),
+            )
+        elif self.path == "/missing":
+            self._send(404, b"<html><body>not found</body></html>")
+        elif self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{type(self).outside_port}/outside")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self._send(404, b"unknown")
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+class OutsidePage(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"no")
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
 def png_size(data: bytes) -> tuple[int, int]:
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise AssertionError("not a PNG")
@@ -148,6 +199,13 @@ def main() -> None:
     tmp = tempfile.TemporaryDirectory()
     synthetic = ThreadingHTTPServer(("127.0.0.1", 0), SyntheticModel)
     threading.Thread(target=synthetic.serve_forever, daemon=True).start()
+    source_site = ThreadingHTTPServer(("127.0.0.1", 0), SourcePage)
+    threading.Thread(target=source_site.serve_forever, daemon=True).start()
+    outside_site = ThreadingHTTPServer(("127.0.0.1", 0), OutsidePage)
+    threading.Thread(target=outside_site.serve_forever, daemon=True).start()
+    SourcePage.outside_port = outside_site.server_port
+    source_base = f"http://127.0.0.1:{source_site.server_port}"
+    SourcePage.requests = []
     SyntheticModel.calls = 0
     SyntheticModel.requests = []
     store = Store(Path(tmp.name) / "app.db")
@@ -169,9 +227,11 @@ def main() -> None:
                 "topic": "三家 CRM 的价格与坐席",
                 "source_limit": "2",
                 "fields": "price,seat",
-                "sources": "crm-a | https://a.example/pricing | A CRM | 官方定价页 | 5 | price=99;seat=5\n"
-                "crm-b | https://b.example/pricing | B CRM | 官方定价页 | 5 | price=120;seat=6\n"
-                "crm-c | https://c.example/pricing | C CRM | 代理商报价 | 4 | price=88;seat=8",
+                "allow_origins": source_base,
+                "sources": f"crm-a | {source_base}/alpha | A CRM | 官方定价页 | 5 | price=99;seat=5\n"
+                f"crm-b | {source_base}/beta | B CRM | 官方定价页 | 5 | price=120;seat=6\n"
+                f"crm-c | {source_base}/missing | C CRM | 代理商报价（失效页） | 4 | price=88;seat=8\n"
+                f"crm-d | {source_base}/redirect | D CRM | 站外重定向页 | 3 | price=70;seat=2",
             }
         )
         clean = create(
@@ -196,6 +256,26 @@ def main() -> None:
             raise AssertionError("seed dirty record did not exclude the fourth-priority source")
         if store.get(clean)["result"]["excluded"]:
             raise AssertionError("seed clean record should not exclude anything")
+
+        status, location, body = post(port, f"/app/packs/{dirty}/fetch", {})
+        if status != 303:
+            raise AssertionError(f"fetch failed: {status} {body[:300]}")
+        fetched_record = store.get(dirty)
+        fetch_summary = fetched_record["result"]["fetch_summary"]
+        if fetch_summary.get("fetched") != 2 or fetch_summary.get("failed") != 1 or fetch_summary.get("blocked") != 1:
+            raise AssertionError(f"unexpected fetch summary: {fetch_summary}")
+        fetched_sources = {
+            item["id"]: item["fetch"]
+            for item in [*fetched_record["result"]["selected"], *fetched_record["result"]["excluded"]]
+        }
+        if "Alpha" not in fetched_sources["crm-a"]["excerpt"]:
+            raise AssertionError("successful fetch did not keep the page excerpt")
+        if fetched_sources["crm-c"]["status"] != "failed":
+            raise AssertionError("404 source was not marked failed")
+        if fetched_sources["crm-d"]["status"] != "blocked":
+            raise AssertionError("cross-origin redirect was not blocked")
+        if not fetched_sources["crm-a"]["sha256"]:
+            raise AssertionError("successful fetch has no content hash")
 
         local_settings = {
             "mode": "local",
@@ -378,6 +458,9 @@ def main() -> None:
             if not drift_record or drift_record["status"] != "error":
                 raise AssertionError("drift confirmation did not become an error state")
             capture(page, base, f"/app/ai/pending/{drift_pending}", "22-drift-blocked-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{dirty}/evidence/crm-a", "23-evidence-fetched-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{dirty}/evidence/crm-d", "24-evidence-blocked-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{dirty}", "25-pack-detail-fetched-390.png", out, 390, manifest)
             browser.close()
 
         status, data = get(port, f"/app/packs/{dirty}/export")
@@ -410,6 +493,26 @@ def main() -> None:
                 "excluded": {"tools": dirty_steps, "run_id": runs["observe"]},
                 "clean": {"tools": clean_steps, "run_id": runs["observe_clean"]},
             },
+            "fetch_evidence": {
+                "record_id": dirty,
+                "allowed_origins": fetched_record["result"]["allowed_origins"],
+                "summary": fetch_summary,
+                "source_requests": SourcePage.requests,
+                "sources": {
+                    key: {
+                        "status": value["status"],
+                        "requested_url": value["requested_url"],
+                        "final_url": value["final_url"],
+                        "http_status": value["http_status"],
+                        "fetched_at": value["fetched_at"],
+                        "bytes": value["bytes"],
+                        "sha256": value["sha256"],
+                        "excerpt": value["excerpt"],
+                        "error": value["error"],
+                    }
+                    for key, value in fetched_sources.items()
+                },
+            },
             "files": manifest,
             "source_scope": "all_scout_records",
             "ui_list_limit": 500,
@@ -437,6 +540,10 @@ def main() -> None:
         httpd.server_close()
         synthetic.shutdown()
         synthetic.server_close()
+        source_site.shutdown()
+        source_site.server_close()
+        outside_site.shutdown()
+        outside_site.server_close()
         server.STORE = None
         tmp.cleanup()
 

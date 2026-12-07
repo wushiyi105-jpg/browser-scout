@@ -64,7 +64,7 @@ def export_payload(store: Store, record: dict[str, Any]) -> dict[str, Any]:
             "payload": record["payload"],
             "result": record["result"],
         },
-        "context": domain.scout_overview(store.list(kind=domain.KIND, limit=500)),
+        "overview": domain.scout_overview(store.list(kind=domain.KIND, limit=500)),
         "runs": [
             {
                 "id": run["id"],
@@ -191,6 +191,12 @@ class Handler(BaseHTTPRequestHandler):
             if not query.get("inline"):
                 headers["Content-Disposition"] = f'attachment; filename="browser-scout-{record["id"]}.json"'
             return 200, headers, data
+        if len(parts) == 5 and parts[:2] == ["app", "packs"] and parts[3] == "evidence":
+            record = _record_or_404(store, parts[2])
+            source = domain.find_source(record["result"], parts[4])
+            if not source:
+                raise LookupError("来源不存在")
+            return _html(200, ui.page_evidence(record, source))
         if len(parts) == 4 and parts[:2] == ["app", "ai"] and parts[2] == "runs":
             run = store.get_run(parts[3])
             if not run:
@@ -213,15 +219,28 @@ class Handler(BaseHTTPRequestHandler):
                 result = domain.create(form)
             except ValueError as exc:
                 return _html(400, ui.page_new(str(exc), form))
-            item = store.save(domain.KIND, {key: form.get(key, "") for key in ("topic", "source_limit", "fields", "sources")}, result)
+            item = store.save(
+                domain.KIND,
+                {key: form.get(key, "") for key in ("topic", "source_limit", "fields", "sources", "allow_origins")},
+                result,
+            )
             return _redirect(f"/app/packs/{item['id']}")
-        if len(parts) == 4 and parts[:2] == ["app", "packs"] and parts[3] in {"act", "memo"}:
+        if len(parts) == 4 and parts[:2] == ["app", "packs"] and parts[3] in {"act", "memo", "fetch"}:
             record = _record_or_404(store, parts[2])
             try:
                 if parts[3] == "act":
                     result = domain.act(record, form.get("action", "rescout"), form)
                     item = store.update_result(record["id"], result, record["version"])
                     return _redirect(f"/app/packs/{item['id']}?message=" + urllib.parse.quote("已按新来源上限重收拢"))
+                if parts[3] == "fetch":
+                    result = domain.fetch_sources(record)
+                    item = store.update_result(record["id"], result, record["version"])
+                    marks = result.get("fetch_summary", {})
+                    message = (
+                        f"读取完成：已读取 {marks.get('fetched', 0)} 条，"
+                        f"手工 {marks.get('manual', 0)} 条，异常 {sum(marks.get(key, 0) for key in ('failed', 'blocked', 'unsupported', 'too_large', 'timeout', 'skipped'))} 条"
+                    )
+                    return _redirect(f"/app/packs/{item['id']}?message=" + urllib.parse.quote(message))
                 result = domain.save_memo(record, form)
                 item = store.update_result(record["id"], result, record["version"])
                 return _redirect(f"/app/packs/{item['id']}?message=" + urllib.parse.quote("备注已保存，记录版本已提升"))

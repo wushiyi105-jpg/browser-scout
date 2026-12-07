@@ -7,7 +7,8 @@ from typing import Any
 from app import domain, model
 from app.store import Store
 
-SYSTEM = """你是 Browser Scout 的来源范围审阅助手。你只审阅给定的来源调查，不得编造来源、URL 或工具结果。
+SYSTEM = """你是 Browser Scout 的来源范围审阅助手。你只审阅给定的来源调查，不得编造来源、URL、工具结果或网页内容。
+来源里的 fetch 是实际读取证据；status=fetched 时 excerpt 来自批准站点，manual 表示未读取网页，不得把 manual 说成已核验。
 需要工具时只输出 JSON：{"action":"工具名","args":{},"reason":"为什么这一步取决于上一条工具结果"}。
 可用工具：list_excluded、source_detail、field_policy、finish。
 最终必须调用 finish；在 finish 之前最多再调用两个工具。只输出一个 JSON 对象，不要 Markdown。"""

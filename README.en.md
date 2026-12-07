@@ -1,8 +1,8 @@
 # Browser Scout
 
-A source-bounded structured web research workbench. You enter a bounded set of sources (URL, title, snippet, priority, attributes), and the product keeps selected/excluded evidence, explains gaps, generates an editable comparison table with URLs, and supports BYOK AI calls only after per-step confirmation.
+A source-bounded structured web research workbench. You enter a bounded set of sources (URL, title, snippet, priority, attributes); the product then reads approved pages, keeps selected/excluded evidence plus fetched URLs, timestamps, excerpts and SHA-256, explains gaps, generates an editable comparison table with provenance, and supports BYOK AI calls only after per-step confirmation.
 
-It does **not** crawl the web, act as a search engine, or verify live page content. Inputs are human-entered; missing fields are labeled, not invented.
+It does **not** act as a search engine or read outside the approved origins. Inputs are human-entered; missing fields are labeled, not invented.
 
 ## Features
 
@@ -34,7 +34,9 @@ The legacy `URL | title | snippet | attrs` form is accepted and receives generat
 
 ## Boundaries
 
-- No live crawling or live-content verification.
+- Reads only approved origins (each source origin by default); GET only, manual redirects must stay in scope, 64 KiB and 4 s caps per read.
+- Fetched, manual, failed, blocked, unsupported and oversized sources are visibly distinct; manual input is never shown as verified.
+- No JavaScript execution, login, cookies, search-engine discovery or crawler behavior.
 - Comparison tables are limited to entered fields; gaps are explicit.
 - Local rules make no outbound calls; BYOK calls are previewed and confirmed per step.
 - SQLite is for single-machine/small-team use, not multi-tenant distributed workloads.

@@ -99,7 +99,7 @@ footer{border-top:1px solid var(--line);padding:22px 0;color:var(--muted);font-s
 .split{grid-template-columns:1fr}.sticky{position:static}.g3{grid-template-columns:1fr 1fr}}
 @media(max-width:680px){.wrap{width:min(100% - 24px,1180px)}.g2,.g3,.g4,.kpis{grid-template-columns:1fr}
 h1{font-size:36px}nav{width:100%;gap:10px;margin-left:0}nav a{font-size:13px}
-th,td{padding:9px 6px;font-size:13px}.cand-id{white-space:nowrap}.candidate-table th:nth-child(5),.candidate-table td:nth-child(5){display:none}}
+th,td{padding:9px 6px;font-size:13px}.cand-id{white-space:nowrap}.candidate-table th:nth-child(4),.candidate-table td:nth-child(4),.candidate-table th:nth-child(5),.candidate-table td:nth-child(5){display:none}}
 @media(max-width:380px){h1{font-size:32px}.card{padding:15px}.btn{padding:8px 11px}}
 """
 
@@ -141,7 +141,7 @@ def layout(title: str, body: str, *, active: str = "") -> str:
 <a class="brand" href="/"><span class="brand-mark">◫</span><span>{domain.TITLE}</span></a>
 <nav aria-label="主导航">{links}</nav>
 </div></header><main class="wrap">{body}</main>
-<footer><div class="wrap">Browser Scout {domain.VERSION} · 本地规则零外发 · BYOK 逐次确认 · 不保存真实客户数据</div></footer>
+<footer><div class="wrap">Browser Scout {domain.VERSION} · 批准站点内读取 · BYOK 逐次确认 · 不保存真实客户数据</div></footer>
 </body></html>"""
 
 
@@ -150,9 +150,9 @@ def page_landing(context: dict[str, Any]) -> str:
 <section class="hero"><div>
 <div class="eyebrow">Source-bound research workbench</div>
 <h1>把来源收进范围，<br>把出处和取舍留下证据。</h1>
-<p class="lead">{e(domain.TAGLINE)} 先按优先级与字段完整度收拢来源，再用判断、解释、生成与观察四项能力复核；BYOK 请求在发送前逐次预览确认。</p>
+<p class="lead">{e(domain.TAGLINE)} 先按优先级与字段完整度收拢来源，再在批准站点内读取原文并留下 URL、时间、状态与片段证据；判断、解释、生成与观察四项能力复核同一批来源，BYOK 请求在发送前逐次预览确认。</p>
 <div class="actions"><a class="btn" href="/app/packs/new">新建调查记录</a><a class="btn ghost" href="/app">进入工作台</a></div>
-<div class="pill-row"><span class="chip ok">本地规则零外发</span><span class="chip">服务端加密 Key</span><span class="chip">可恢复确认</span><span class="chip">版本化迁移</span></div>
+<div class="pill-row"><span class="chip ok">批准站点内读取</span><span class="chip">片段与 SHA-256</span><span class="chip">本地规则零外发</span><span class="chip">可恢复确认</span></div>
 </div><aside class="hero-card">
 <div class="metric"><span>调查记录</span><b>{context['total']}</b></div>
 <div class="metric"><span>平均来源使用率</span><b>{pct(context['average_utilization'])}</b></div>
@@ -161,8 +161,8 @@ def page_landing(context: dict[str, Any]) -> str:
 </aside></section>
 <section class="grid g4">
 <div class="card"><h3>1 · 收拢</h3><p class="muted small">输入来源、URL、优先级与来源上限，得到采用和舍弃清单。</p></div>
-<div class="card"><h3>2 · 判断</h3><p class="muted small">检查超上限、高优先级遗漏和采用来源的缺失字段。</p></div>
-<div class="card"><h3>3 · 解释 / 生成</h3><p class="muted small">逐条解释出处，生成带 URL 的可编辑比较表。</p></div>
+<div class="card"><h3>2 · 读取 / 判断</h3><p class="muted small">在批准站点内读取原文，再检查超上限、高优先级遗漏、缺失字段和读取异常。</p></div>
+<div class="card"><h3>3 · 解释 / 生成</h3><p class="muted small">逐条解释出处，生成带 URL、读取时间和原文片段的可编辑比较表。</p></div>
 <div class="card"><h3>4 · 观察</h3><p class="muted small">按真实工具结果分支，不靠预排脚本假装检查。</p></div>
 </section>"""
     return layout("首页", body)
@@ -206,17 +206,18 @@ def page_packs(records: list[dict[str, Any]], query: str = "") -> str:
         f'<tr><td><a href="/app/packs/{e(item["id"])}"><b>{e(item["result"].get("topic"))}</b></a>'
         f'<div class="tiny muted mono">{e(item["id"])} · v{item["version"]}</div></td>'
         f'<td>{status_chip(item["result"])}</td><td>{e(item["result"].get("selected_count"))}/{e(item["result"].get("limit"))}</td>'
-        f'<td>{pct(item["result"].get("utilization"))}</td><td>{len(item["result"].get("selected", []))} / {len(item["result"].get("excluded", []))}</td>'
+        f'<td>{pct(item["result"].get("utilization"))}</td><td>{e(item["result"].get("fetch_summary", {}).get("fetched", 0))} 条</td>'
+        f'<td>{len(item["result"].get("selected", []))} / {len(item["result"].get("excluded", []))}</td>'
         f'<td class="small muted">{e(item["updated_at"] or item["created_at"])}</td></tr>'
         for item in records
-    ) or '<tr><td colspan="6" class="empty">没有匹配的调查记录</td></tr>'
+    ) or '<tr><td colspan="7" class="empty">没有匹配的调查记录</td></tr>'
     body = f"""
 <div class="section-head"><div><div class="eyebrow">Scouts</div><h1>调查记录</h1><p class="muted">每条记录都保留采用、舍弃、来源上限与版本。</p></div>
 <a class="btn" href="/app/packs/new">新建</a></div>
 <form class="card flat" method="get" action="/app/packs" style="display:flex;gap:10px;align-items:end;flex-wrap:wrap">
 <div style="flex:1;min-width:220px"><label for="q" style="margin-top:0">按主题搜索</label><input id="q" name="q" value="{e(query)}" placeholder="CRM、价格、坐席…"></div>
 <button class="btn" type="submit">搜索</button></form>
-<div class="card" style="margin-top:18px"><div class="table-wrap"><table><thead><tr><th>主题</th><th>状态</th><th>来源</th><th>使用率</th><th>采用 / 舍弃</th><th>更新</th></tr></thead><tbody>{rows}</tbody></table></div></div>"""
+<div class="card" style="margin-top:18px"><div class="table-wrap"><table><thead><tr><th>主题</th><th>状态</th><th>来源</th><th>使用率</th><th>读取</th><th>采用 / 舍弃</th><th>更新</th></tr></thead><tbody>{rows}</tbody></table></div></div>"""
     return layout("调查记录", body, active="/app/packs")
 
 
@@ -231,22 +232,33 @@ def page_new(error: str = "", form: dict[str, str] | None = None) -> str:
 <label for="fields">比较字段</label><input id="fields" name="fields" maxlength="300" required value="{e(form.get('fields','price,seat'))}" placeholder="price,seat">
 <label for="sources">来源</label><textarea id="sources" name="sources" required placeholder="crm-a | https://a.example/pricing | A CRM | 官方定价页 | 5 | price=99;seat=5&#10;crm-b | https://b.example/pricing | B CRM | 官方定价页 | 4 | price=120">{e(form.get('sources',''))}</textarea>
 <div class="hint">id | URL | 标题 | 摘要 | 优先级 1-5 | key=value;key=value。先按优先级、再按缺失字段少排序。</div>
+<label for="allow_origins">批准读取的站点（可选）</label><input id="allow_origins" name="allow_origins" maxlength="600" value="{e(form.get('allow_origins',''))}" placeholder="https://a.example, https://b.example">
+<div class="hint">留空时只批准来源 URL 自己的站点。读取只发 GET，不跟随批准范围外的重定向；单页最多 64 KiB、总时限 4 秒。</div>
 <div class="actions" style="margin-top:18px"><button class="btn" type="submit">收拢并打开</button><a class="btn quiet" href="/app/packs">取消</a></div></section>
-<aside class="card"><h3>会被记录什么</h3><ul class="small muted"><li>采用与舍弃、原因、来源使用率</li><li>每条来源的 URL、摘要与缺失字段</li><li>记录版本与更新时间</li><li>四项 AI 能力运行与工具步骤</li><li>BYOK 确认单与配置代际</li></ul>
-<div class="notice">不会自动调用模型。BYOK 请求必须先预览再逐次确认。</div></aside></form>"""
+<aside class="card"><h3>会被记录什么</h3><ul class="small muted"><li>采用与舍弃、原因、来源使用率</li><li>每条来源的 URL、摘要与缺失字段</li><li>实际读取 URL、时间、HTTP 状态、原文片段与 SHA-256</li><li>记录版本与更新时间</li><li>四项 AI 能力运行与工具步骤</li><li>BYOK 确认单与配置代际</li></ul>
+<div class="notice">网页读取只发生在你批准的站点内；未读取的来源始终标为“手工”，不会伪装成已核验。</div></aside></form>"""
     return layout("新建调查记录", body, active="/app/packs/new")
 
 
-def _source_table(title: str, rows: list[dict[str, Any]], *, excluded: bool = False) -> str:
+def fetch_chip(source: dict[str, Any]) -> str:
+    fetch = source.get("fetch") if isinstance(source.get("fetch"), dict) else {"status": "manual"}
+    status = str(fetch.get("status", "manual"))
+    cls = "ok" if status == "fetched" else ("bad" if status in {"failed", "blocked", "unsupported", "too_large", "timeout", "skipped"} else "warn")
+    return f'<span class="chip {cls}">{e(fetch.get("label") or domain.fetcher.STATUS_LABEL.get(status, status))}</span>'
+
+
+def _source_table(title: str, rows: list[dict[str, Any]], record_id: str, *, excluded: bool = False) -> str:
     body = "".join(
         f'<tr><td class="mono cand-id">{e(item.get("id"))}</td><td><b>{e(item.get("title"))}</b><div class="tiny muted">{e(item.get("domain"))}</div></td>'
         f'<td class="small"><a href="{e(item.get("url"))}" rel="noreferrer">{e(item.get("url"))}</a></td><td>{e(item.get("priority"))}</td>'
         f'<td>{e("、".join(item.get("missing", [])) or "完整")}</td>'
+        f'<td>{fetch_chip(item)}<div class="tiny muted">{e((item.get("fetch") or {}).get("fetched_at", ""))}</div>'
+        f'<a class="tiny" href="/app/packs/{e(record_id)}/evidence/{e(item.get("id"))}">证据</a></td>'
         f'<td>{e(item.get("reason", "采用")) if excluded else "采用"}</td></tr>'
         for item in rows
-    ) or '<tr><td colspan="6" class="empty">无</td></tr>'
+    ) or '<tr><td colspan="7" class="empty">无</td></tr>'
     return f"""<section class="card"><div class="section-head" style="margin-top:0"><h2>{e(title)}</h2><span class="chip">{len(rows)} 条</span></div>
-<div class="table-wrap"><table class="candidate-table"><thead><tr><th>ID</th><th>来源</th><th>URL</th><th>优先级</th><th>缺失</th><th>状态 / 原因</th></tr></thead><tbody>{body}</tbody></table></div></section>"""
+<div class="table-wrap"><table class="candidate-table"><thead><tr><th>ID</th><th>来源</th><th>URL</th><th>优先级</th><th>缺失</th><th>读取</th><th>状态 / 原因</th></tr></thead><tbody>{body}</tbody></table></div></section>"""
 
 
 def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: list[dict[str, Any]], message: str = "") -> str:
@@ -273,21 +285,22 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
 <div class="section-head"><div><div class="eyebrow">Scout detail</div><h1>{e(result.get("topic"))}</h1>
 <div class="pill-row">{status_chip(result)}<span class="chip mono">{e(record["id"])} · v{record["version"]}</span><span class="chip">更新 {e(record["updated_at"])}</span></div>
 <p class="muted">来源上限 {e(result.get("limit"))} 条 · 采用 {e(result.get("selected_count"))} · 剩余 {e(result.get("remaining"))} · 使用率 {pct(result.get("utilization"))} · 缺失 {e(result.get("missing_count"))} 个字段</p></div>
-<div class="actions"><a class="btn quiet small" href="/app/packs/{e(record["id"])}/export">导出 JSON</a><a class="btn ghost small" href="/app/packs">返回列表</a></div></div>
+<div class="actions"><form method="post" action="/app/packs/{e(record["id"])}/fetch" style="display:inline"><button class="btn amber small" type="submit">读取批准来源</button></form><a class="btn quiet small" href="/app/packs/{e(record["id"])}/export">导出 JSON</a><a class="btn ghost small" href="/app/packs">返回列表</a></div></div>
 {msg}<div class="meter" aria-label="来源使用率"><span style="width:{min(100, max(0, float(result.get('utilization',0))*100)):.1f}%"></span></div>
 <div class="pill-row" style="margin-top:12px">{checks}</div>
+<div class="notice"><b>读取范围：</b>{e("、".join(result.get("allowed_origins", [])) or "未设置")}。只发 GET，单页最多 64 KiB、总时限 4 秒；跨站重定向、非文本响应和 HTTP 失败都会保留为异常证据，不会写成“已读取”。</div>
 {pending_rows}
 <section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>四项能力</h2><span class="small muted">本地模式零外发；BYOK 先预览再确认</span></div>
 <div class="actions">{capabilities}</div>
 <div class="notice">“观察”会按工具实际结果分支：先看舍弃来源，有则读取首个来源，再核对规则并收口；没有舍弃则直接收口。</div></section>
-<div class="split" style="margin-top:18px">{_source_table("采用来源", result.get("selected", []))}
+<div class="split" style="margin-top:18px">{_source_table("采用来源", result.get("selected", []), record["id"])}
 <aside class="card"><h2>重新收拢</h2><form method="post" action="/app/packs/{e(record["id"])}/act">
 <label for="source_limit">新来源上限</label><input id="source_limit" name="source_limit" type="number" min="1" max="50" value="{e(result.get("limit"))}">
 <button class="btn" type="submit" style="margin-top:12px">按新上限重收拢</button></form>
 <h3 style="margin-top:22px">备注</h3><form method="post" action="/app/packs/{e(record["id"])}/memo">
 <textarea name="memo" maxlength="500" style="min-height:90px">{e(result.get("memo", ""))}</textarea><button class="btn quiet small" type="submit" style="margin-top:10px">保存备注</button></form>
 <p class="tiny muted">保存会提升记录版本；之前的确认单随即失效。</p></aside></div>
-{_source_table("舍弃来源", result.get("excluded", []), excluded=True)}
+{_source_table("舍弃来源", result.get("excluded", []), record["id"], excluded=True)}
 <section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>AI 运行</h2><a href="/app/ai?record_id={e(record["id"])}">全部</a></div>
 <div class="table-wrap"><table><thead><tr><th>能力</th><th>提供方</th><th>模型</th><th>tokens</th><th>时间</th></tr></thead><tbody>{runs_rows}</tbody></table></div></section>"""
     return layout(result.get("topic", "调查记录"), body, active="/app/packs")
@@ -386,11 +399,41 @@ def page_settings(settings: dict[str, Any], message: str = "", error: str = "") 
 
 def page_help() -> str:
     body = """<div class="section-head"><div><div class="eyebrow">Help</div><h1>使用说明</h1><p class="muted">从收拢到复核，再到有证据的外发确认。</p></div></div>
-<div class="grid g2"><section class="card"><h2>标准流程</h2><ol><li>新建调查记录，输入来源与来源上限。</li><li>检查采用 / 舍弃与来源使用率。</li><li>运行判断、解释、生成；观察会调用真实工具。</li><li>需要 BYOK 时，在设置中保存端点与 Key。</li><li>每次外发都在待确认页核对消息、Key 指纹与记录版本。</li><li>从详情页导出 JSON，作为复核证据。</li></ol></section>
-<section class="card"><h2>边界</h2><ul><li>不自动重发结果未知的模型请求。</li><li>确认绑定记录版本、调查集合摘要、配置代际与发送内容摘要。</li><li>导出不包含 API Key。</li><li>本地规则只解释输入，不把来源发到网络。</li></ul></section></div>
-<section class="card" style="margin-top:18px"><h2>键盘与移动</h2><p class="small muted">Tab 可到达导航、表单、确认按钮；焦点有 3px 可见轮廓。页面在 1280、768、390、360 宽度下不产生水平滚动。</p>
-<div class="flow"><span>新建</span><span>→</span><span>收拢</span><span>→</span><span>判断</span><span>→</span><span>预览</span><span>→</span><span>确认</span><span>→</span><span>导出</span></div></section>"""
+<div class="grid g2"><section class="card"><h2>标准流程</h2><ol><li>新建调查记录，输入来源、批准站点与来源上限。</li><li>检查采用 / 舍弃与来源使用率。</li><li>点“读取批准来源”，在批准站点内读取原文并生成证据。</li><li>运行判断、解释、生成；观察会调用真实工具。</li><li>需要 BYOK 时，在设置中保存端点与 Key。</li><li>每次外发都在待确认页核对消息、Key 指纹与记录版本。</li><li>从详情页导出 JSON，或打开单条来源证据页复核。</li></ol></section>
+<section class="card"><h2>边界</h2><ul><li>只读取记录中批准的站点；默认只批准来源 URL 自己的站点。</li><li>跨站重定向、超时、HTTP 失败、非文本和超过 64 KiB 的响应都显式记为异常。</li><li>不自动重发结果未知的模型请求。</li><li>确认绑定记录版本、调查集合摘要、配置代际与发送内容摘要。</li><li>导出不包含 API Key。</li><li>手工来源不会被写成已读取。</li></ul></section></div>
+<section class="card" style="margin-top:18px"><h2>键盘与移动</h2><p class="small muted">Tab 可到达导航、表单、读取按钮、确认按钮；焦点有 3px 可见轮廓。页面在 1280、768、390、360 宽度下不产生水平滚动。</p>
+<div class="flow"><span>新建</span><span>→</span><span>收拢</span><span>→</span><span>读取</span><span>→</span><span>判断</span><span>→</span><span>预览</span><span>→</span><span>确认</span><span>→</span><span>导出</span></div></section>"""
     return layout("帮助", body, active="/help")
+
+
+def page_evidence(record: dict[str, Any], source: dict[str, Any]) -> str:
+    fetch = source.get("fetch") if isinstance(source.get("fetch"), dict) else {"status": "manual"}
+    status = str(fetch.get("status", "manual"))
+    rows = [
+        ("来源 ID", source.get("id")),
+        ("标题", source.get("title")),
+        ("请求 URL", fetch.get("requested_url") or source.get("url")),
+        ("实际 URL", fetch.get("final_url") or "未读取"),
+        ("读取时间", fetch.get("fetched_at") or "未读取"),
+        ("状态", fetch.get("label") or status),
+        ("HTTP", fetch.get("http_status") or "-"),
+        ("内容类型", fetch.get("content_type") or "-"),
+        ("字节数", fetch.get("bytes") or "-"),
+        ("重定向次数", fetch.get("redirects", 0)),
+        ("SHA-256", fetch.get("sha256") or "-"),
+        ("错误", fetch.get("error") or "-"),
+    ]
+    table = "".join(f"<tr><th>{e(label)}</th><td class=\"{'mono tiny' if label == 'SHA-256' else ''}\">{e(value)}</td></tr>" for label, value in rows)
+    excerpt = e(fetch.get("excerpt") or "没有读取到正文片段。")
+    body = f"""<div class="section-head"><div><div class="eyebrow">Retrievable evidence</div><h1>{e(source.get("title"))} 的来源证据</h1>
+<div class="pill-row">{fetch_chip(source)}<span class="chip mono">{e(record["id"])} · v{record["version"]}</span></div>
+<p class="muted">这段证据绑定当前记录版本；重新读取会生成新的记录版本。</p></div><a class="btn quiet" href="/app/packs/{e(record["id"])}">回到调查记录</a></div>
+<div class="split"><section class="card"><h2>读取事实</h2><div class="table-wrap"><table><tbody>{table}</tbody></table></div>
+<h3 style="margin-top:20px">原文片段</h3><pre>{excerpt}</pre></section>
+<aside class="card"><h2>怎么用</h2><p class="small muted">比较表会为已读取来源标注读取状态，并附上可回查的 URL、时间和片段；手工来源会明确标为“手工”，不能当作网页核验。</p>
+<div class="notice">跨站重定向、超时、HTTP 失败、非文本和超过 64 KiB 的响应都会保留为异常，不会静默丢弃。</div>
+<a class="btn ghost small" href="{e(fetch.get("final_url") or source.get("url"))}" rel="noreferrer">打开实际 URL</a></aside></div>"""
+    return layout("来源证据", body, active="/app/packs")
 
 
 def page_empty(message: str = "页面不存在") -> str:

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
 from typing import Any
 from urllib.parse import urlparse
 
+from app import fetcher
+
 TITLE = "Browser Scout"
-TAGLINE = "把来源收进调查范围，把 URL、取舍和缺失字段留在同一条记录里。"
-VERSION = "0.2.0"
+TAGLINE = "把来源收进调查范围，读取批准页面，把 URL、取舍、缺失字段和原文证据留在同一条记录里。"
+VERSION = "0.2.1"
 KIND = "scout_report"
 
 STATUS_LABEL = {
@@ -47,6 +50,13 @@ FIELDS = [
         "type": "textarea",
         "required": True,
         "placeholder": "crm-a | https://a.example/pricing | A CRM | 官方定价页 | 5 | price=99;seat=5\ncrm-b | https://b.example/pricing | B CRM | 官方定价页 | 4 | price=120",
+    },
+    {
+        "name": "allow_origins",
+        "label": "批准读取的站点（可选，逗号或换行分隔）",
+        "type": "text",
+        "required": False,
+        "placeholder": "https://a.example, https://b.example",
     },
 ]
 ACTIONS = [{"value": "rescout", "label": "按新上限重收拢"}]
@@ -188,6 +198,26 @@ def _sources(raw: Any, fields: list[str]) -> list[dict[str, Any]]:
     return rows
 
 
+def _origins(raw: Any, sources: list[dict[str, Any]]) -> list[str]:
+    explicit = [part.strip() for part in re.split(r"[,\n]", str(raw or "")) if part.strip()]
+    values = explicit or [str(item["url"]) for item in sources]
+    if len(values) > 200:
+        raise ValueError("批准读取的站点不能超过 200 个")
+    try:
+        return fetcher.normalize_origins(values)
+    except ValueError as exc:
+        raise ValueError(f"批准读取的站点不合法：{exc}") from exc
+
+
+def _fetch_of(source: dict[str, Any]) -> dict[str, Any]:
+    fetch = source.get("fetch")
+    return fetch if isinstance(fetch, dict) else {"status": "manual", "label": fetcher.STATUS_LABEL["manual"]}
+
+
+def _fetch_counts(sources: list[dict[str, Any]]) -> dict[str, int]:
+    return fetcher.summarize(_fetch_of(item) for item in sources)
+
+
 def _with_completeness(source: dict[str, Any], field_count: int) -> dict[str, Any]:
     item = dict(source)
     item["completeness"] = round((field_count - len(item["missing"])) / field_count, 4) if field_count else 0.0
@@ -204,29 +234,53 @@ def _select(sources: list[dict[str, Any]], limit: int, field_count: int) -> tupl
     return selected, excluded
 
 
+def _checks(
+    selected: list[dict[str, Any]],
+    limit: int,
+    missing_count: int,
+    allowed_origins: list[str],
+    fetch_pool: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    count = len(selected)
+    statuses = _fetch_counts(fetch_pool if fetch_pool is not None else selected)
+    fetched = statuses.get("fetched", 0)
+    manual = statuses.get("manual", 0)
+    problems = sum(statuses.get(key, 0) for key in ("failed", "blocked", "unsupported", "too_large", "timeout", "skipped"))
+    return [
+        {"key": "limit", "label": "来源未超上限", "ok": count <= limit, "detail": f"{count}/{limit} 条"},
+        {"key": "coverage", "label": "至少采用一条来源", "ok": bool(selected), "detail": f"{count} 条采用"},
+        {
+            "key": "provenance",
+            "label": "采用来源均有 URL",
+            "ok": all(str(item.get("url", "")).startswith(("http://", "https://")) for item in selected),
+            "detail": f"{count} 条带 URL",
+        },
+        {
+            "key": "missing",
+            "label": "缺失字段已标出",
+            "ok": True,
+            "detail": f"{missing_count} 个缺失字段" if missing_count else "字段完整",
+        },
+        {
+            "key": "fetch",
+            "label": "全部来源已读取或标为手工",
+            "ok": fetched > 0 and not problems,
+            "detail": f"{fetched} 条已读取 / {manual} 条手工 / {problems} 条异常；批准站点 {len(allowed_origins)} 个",
+        },
+    ]
+
+
 def _result(
     topic: str,
     fields: list[str],
     limit: int,
     selected: list[dict[str, Any]],
     excluded: list[dict[str, Any]],
+    allowed_origins: list[str] | None = None,
 ) -> dict[str, Any]:
     count = len(selected)
     missing_count = sum(len(item["missing"]) for item in selected)
-    check_limit = {"key": "limit", "label": "来源未超上限", "ok": count <= limit, "detail": f"{count}/{limit} 条"}
-    check_cover = {"key": "coverage", "label": "至少采用一条来源", "ok": bool(selected), "detail": f"{count} 条采用"}
-    check_url = {
-        "key": "provenance",
-        "label": "采用来源均有 URL",
-        "ok": all(str(item.get("url", "")).startswith(("http://", "https://")) for item in selected),
-        "detail": f"{count} 条带 URL",
-    }
-    check_missing = {
-        "key": "missing",
-        "label": "缺失字段已标出",
-        "ok": True,
-        "detail": f"{missing_count} 个缺失字段" if missing_count else "字段完整",
-    }
+    allowed_origins = list(allowed_origins or [])
     return {
         "topic": topic,
         "fields": fields,
@@ -239,7 +293,9 @@ def _result(
         "missing_count": missing_count,
         "status": "collected",
         "summary": f"{topic}: 采用 {count}/{limit} 条来源，{missing_count} 个缺失字段",
-        "checks": [check_limit, check_cover, check_url, check_missing],
+        "checks": _checks(selected, limit, missing_count, allowed_origins, [*selected, *excluded]),
+        "allowed_origins": allowed_origins,
+        "fetch_summary": _fetch_counts([*selected, *excluded]),
         "resolution": {},
         "memo": "",
         "markdown": "",
@@ -252,8 +308,9 @@ def create(payload: dict[str, Any], existing: Any = None) -> dict[str, Any]:
     limit = _int(payload.get("source_limit", payload.get("budget_tokens", 0)), "来源上限", 1, _MAX_LIMIT)
     fields = _fields(payload.get("fields", ""))
     sources = _sources(payload.get("sources", ""), fields)
+    allowed_origins = _origins(payload.get("allow_origins", ""), sources)
     selected, excluded = _select(sources, limit, len(fields))
-    return _result(topic, fields, limit, selected, excluded)
+    return _result(topic, fields, limit, selected, excluded, allowed_origins)
 
 
 def act(record: dict[str, Any], action: str, form: dict[str, Any]) -> dict[str, Any]:
@@ -268,8 +325,16 @@ def act(record: dict[str, Any], action: str, form: dict[str, Any]) -> dict[str, 
         for item in [*result.get("selected", []), *result.get("excluded", [])]
     ]
     selected, excluded = _select(sources, limit, len(fields))
-    updated = _result(str(result.get("topic", "")), fields, limit, selected, excluded)
+    updated = _result(
+        str(result.get("topic", "")),
+        fields,
+        limit,
+        selected,
+        excluded,
+        result.get("allowed_origins", []),
+    )
     updated["status"] = "rescouted"
+    updated["memo"] = result.get("memo", "")
     updated["summary"] = f"{updated['topic']}: 采用 {len(selected)}/{limit} 条来源，{updated['missing_count']} 个缺失字段（已重收拢）"
     return updated
 
@@ -281,6 +346,77 @@ def save_memo(record: dict[str, Any], form: dict[str, Any]) -> dict[str, Any]:
     result = dict(record["result"])
     result["memo"] = memo
     return result
+
+
+def fetch_sources(record: dict[str, Any], *, timeout: float = 4.0, max_sources: int = 20) -> dict[str, Any]:
+    """Read every source URL inside the record's approved origins.
+
+    Each source keeps its own status, final URL, timestamp, hash and excerpt.
+    Manual input is preserved but never presented as a page read.
+    """
+    result = copy.deepcopy(record["result"])
+    origins = list(result.get("allowed_origins") or [])
+    targets = [*result.get("selected", []), *result.get("excluded", [])]
+    for index, source in enumerate(targets):
+        if index >= max_sources:
+            source["fetch"] = {
+                "status": "skipped",
+                "label": "本次未读取",
+                "requested_url": source.get("url", ""),
+                "final_url": source.get("url", ""),
+                "fetched_at": "",
+                "http_status": 0,
+                "content_type": "",
+                "bytes": 0,
+                "sha256": "",
+                "title": "",
+                "excerpt": "",
+                "error": f"单次最多读取 {max_sources} 条，其余保留手工状态",
+                "redirects": 0,
+            }
+            continue
+        try:
+            source["fetch"] = fetcher.fetch(source["url"], origins, timeout=timeout)
+        except Exception as exc:
+            source["fetch"] = {
+                "status": "failed",
+                "label": fetcher.STATUS_LABEL["failed"],
+                "requested_url": source.get("url", ""),
+                "final_url": source.get("url", ""),
+                "fetched_at": "",
+                "http_status": 0,
+                "content_type": "",
+                "bytes": 0,
+                "sha256": "",
+                "title": "",
+                "excerpt": "",
+                "error": str(exc)[:240],
+                "redirects": 0,
+            }
+    result["fetch_summary"] = _fetch_counts(targets)
+    result["checks"] = _checks(
+        result.get("selected", []),
+        int(result.get("limit", 1)),
+        int(result.get("missing_count", 0)),
+        origins,
+        targets,
+    )
+    problems = sum(result["fetch_summary"].get(key, 0) for key in ("failed", "blocked", "unsupported", "too_large", "timeout"))
+    fetched = result["fetch_summary"].get("fetched", 0)
+    if problems:
+        result["status"] = "needs_review"
+    result["summary"] = (
+        f"{result.get('topic', '')}: 采用 {result.get('selected_count')}/{result.get('limit')} 条来源，"
+        f"已读取 {fetched} 条，异常 {problems} 条，{result.get('missing_count', 0)} 个缺失字段"
+    )
+    return result
+
+
+def find_source(result: dict[str, Any], source_id: str) -> dict[str, Any] | None:
+    for item in [*result.get("selected", []), *result.get("excluded", [])]:
+        if item.get("id") == source_id:
+            return item
+    return None
 
 
 def snapshot(result: dict[str, Any]) -> dict[str, Any]:
@@ -296,6 +432,8 @@ def snapshot(result: dict[str, Any]) -> dict[str, Any]:
         "missing_count": result.get("missing_count"),
         "status": result.get("status"),
         "checks": result.get("checks", []),
+        "allowed_origins": result.get("allowed_origins", []),
+        "fetch_summary": result.get("fetch_summary", {}),
         "resolution": result.get("resolution", {}),
         "memo": result.get("memo", ""),
         "markdown": result.get("markdown", ""),
@@ -326,6 +464,16 @@ def scout_overview(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _source_mark(source: dict[str, Any]) -> str:
+    fetch = _fetch_of(source)
+    status = str(fetch.get("status", "manual"))
+    if status == "fetched":
+        return "已读取"
+    if status == "manual":
+        return "手工"
+    return str(fetch.get("label") or status)
+
+
 def _table(result: dict[str, Any]) -> str:
     fields = result.get("fields", [])
     header = "| 来源 | " + " | ".join(fields) + " |"
@@ -333,11 +481,32 @@ def _table(result: dict[str, Any]) -> str:
     rows = []
     for source in result.get("selected", []):
         rows.append(
-            f"| [{source['title']}]({source['url']}) | "
+            f"| [{source['title']}（{_source_mark(source)}）]({source['url']}) | "
             + " | ".join(source["attrs"].get(field, "缺失") for field in fields)
             + " |"
         )
     return "\n".join([header, sep, *rows])
+
+
+def _evidence_lines(result: dict[str, Any]) -> list[str]:
+    lines = ["## 可回查来源证据"]
+    for source in [*result.get("selected", []), *result.get("excluded", [])]:
+        fetch = _fetch_of(source)
+        status = str(fetch.get("status", "manual"))
+        if status == "fetched":
+            lines.append(
+                f"- {source['id']} · 已读取 · {fetch.get('final_url') or source['url']} · "
+                f"{fetch.get('fetched_at')} · HTTP {fetch.get('http_status')} · SHA-256 {str(fetch.get('sha256', ''))[:16]}… · "
+                f"片段「{fetch.get('excerpt', '')}」"
+            )
+        elif status == "manual":
+            lines.append(f"- {source['id']} · 手工录入 · 未读取网页 · {source['url']}")
+        else:
+            lines.append(
+                f"- {source['id']} · {fetch.get('label', status)} · {fetch.get('final_url') or source['url']} · "
+                f"{fetch.get('error', '')}"
+            )
+    return lines
 
 
 def local_output(capability: str, record: dict[str, Any], records: list[dict[str, Any]]) -> dict[str, Any]:
@@ -347,10 +516,13 @@ def local_output(capability: str, record: dict[str, Any], records: list[dict[str
     overview = scout_overview(records)
     high_excluded = [item for item in excluded if int(item.get("priority", 0)) >= 4]
     missing = sorted({field for item in selected for field in item.get("missing", [])})
+    fetch_statuses = [_fetch_of(item).get("status", "manual") for item in selected]
+    fetch_problems = [item for item in selected if _fetch_of(item).get("status") in {"failed", "blocked", "unsupported", "too_large", "timeout", "skipped"}]
+    manual = [item for item in selected if _fetch_of(item).get("status") == "manual"]
     if capability == "judge":
         if not selected:
             verdict, risk = "blocked", "high"
-        elif high_excluded or missing:
+        elif high_excluded or missing or fetch_problems:
             verdict, risk = "needs_review", "medium"
         else:
             verdict, risk = "usable", "low"
@@ -360,13 +532,30 @@ def local_output(capability: str, record: dict[str, Any], records: list[dict[str
         ]
         if missing:
             findings.append({"source_id": record["id"], "finding": f"采用来源缺少字段：{'、'.join(missing[:8])}"})
+        if fetch_problems:
+            findings.append(
+                {
+                    "source_id": record["id"],
+                    "finding": f"{len(fetch_problems)} 条采用来源读取异常：" + "、".join(
+                        f"{item['id']}（{_fetch_of(item).get('label', '异常')}）" for item in fetch_problems[:5]
+                    ),
+                }
+            )
+        if manual:
+            findings.append(
+                {
+                    "source_id": record["id"],
+                    "finding": f"{len(manual)} 条采用来源仍是手工录入：{'、'.join(item['id'] for item in manual[:8])}；比较表会标注“手工”",
+                }
+            )
         return {
             "verdict": verdict,
             "risk": risk,
             "confidence": 0.86,
             "findings": findings,
             "missing": missing,
-            "next_action": "先核对被舍弃的高优先级来源与缺失字段，再决定是否提高来源上限或补证",
+            "fetch": fetcher.summarize(_fetch_of(item) for item in selected),
+            "next_action": "先核对读取异常与被舍弃的高优先级来源，再决定重试、补证或提高来源上限",
         }
     if capability == "explain":
         body = (
@@ -374,19 +563,32 @@ def local_output(capability: str, record: dict[str, Any], records: list[dict[str
             f"采用 {len(selected)} 条，舍弃 {len(excluded)} 条，缺失字段 {result.get('missing_count', 0)} 个。"
         )
         if selected:
-            body += " 采用：" + "、".join(f"{item['title']}（{item['domain']}，优先级 {item['priority']}）" for item in selected[:8]) + "。"
+            body += " 采用：" + "、".join(
+                f"{item['title']}（{item['domain']}，优先级 {item['priority']}，{_source_mark(item)}）" for item in selected[:8]
+            ) + "。"
         if excluded:
             body += " 舍弃：" + "、".join(f"{item['title']}（{item.get('reason', '超出上限')}）" for item in excluded[:8]) + "。"
         if missing:
             body += " 仍缺：" + "、".join(missing[:8]) + "。"
+        if fetch_statuses.count("fetched"):
+            body += f" 已读取 {fetch_statuses.count('fetched')} 条批准页面，证据片段和 SHA-256 在导出与详情页可回查。"
         return {
             "title": "这版来源范围为什么这样定",
             "body": body,
-            "citations": [item["url"] for item in selected[:12]],
-            "uncertainties": ["摘要与属性是人工录入，未做网页抓取校验"],
+            "citations": [
+                f"{item['url']}#sha256={_fetch_of(item).get('sha256', '')}"
+                if _fetch_of(item).get("status") == "fetched"
+                else item["url"]
+                for item in selected[:12]
+            ],
+            "uncertainties": [
+                "网页片段只代表读取当时的内容，未做全文语义校验",
+                *([f"{len(manual)} 条采用来源仍是手工录入，未读取网页"] if manual else []),
+                *([f"{len(fetch_problems)} 条采用来源读取异常，比较表已显式标注"] if fetch_problems else []),
+            ],
         }
     if capability == "generate":
-        markdown = _table(result)
+        markdown = _table(result) + "\n\n" + "\n".join(_evidence_lines(result))
         suggestions = [
             {"source_id": item["id"], "suggestion": f"补 {item['domain']} 的 {'、'.join(item['missing'])}，或把它降为舍弃"}
             for item in selected
@@ -396,6 +598,11 @@ def local_output(capability: str, record: dict[str, Any], records: list[dict[str
             suggestions.extend(
                 {"source_id": item["id"], "suggestion": f"若必须保留 {item['title']}，提高来源上限或替换低优先级来源"}
                 for item in high_excluded[:5]
+            )
+        if fetch_problems:
+            suggestions.extend(
+                {"source_id": item["id"], "suggestion": f"重试 {item['url']}：{_fetch_of(item).get('error', '读取异常')}"}
+                for item in fetch_problems[:5]
             )
         if not suggestions:
             suggestions.append({"source_id": record["id"], "suggestion": "当前来源范围已覆盖高优先级来源；可继续补充字段或导出比较表"})
@@ -452,6 +659,8 @@ def run_tool(record: dict[str, Any], tool: str, args: dict[str, Any] | None = No
                 "高优先级来源被舍弃或采用来源缺字段时，必须由人确认是提高上限还是补证",
                 "重收拢必须保留同一批来源，不静默新增或丢失",
                 "每条采用来源必须保留 http/https URL",
+                "只有记录中批准的站点可读取；跨站重定向、超时、体积超限和非文本响应必须显式记为异常",
+                "读取证据必须保留实际 URL、获取时间、HTTP 状态、内容摘要与 SHA-256；手工录入不得伪装成已读取",
             ],
         }
     if tool == "finish":
