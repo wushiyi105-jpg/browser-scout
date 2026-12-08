@@ -268,7 +268,7 @@ def main() -> None:
             status, location, body = post(port, "/app/packs/create", data)
             if status != 303:
                 raise AssertionError(f"create failed: {status} {body[:300]}")
-            return location.rsplit("/", 1)[-1]
+            return location.rsplit("/", 1)[-1].split("?", 1)[0]
 
         sources = (
             f"crm-a | {source_base}/alpha | A CRM | 官方定价页 | 5 | price=99;seat=5\n"

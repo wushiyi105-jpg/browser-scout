@@ -67,7 +67,7 @@ def create_pack(port):
         },
     )
     assert status == 303, body[:300]
-    return headers["Location"].rsplit("/", 1)[-1]
+    return headers["Location"].rsplit("/", 1)[-1].split("?", 1)[0]
 
 
 def route_record(store, rid):

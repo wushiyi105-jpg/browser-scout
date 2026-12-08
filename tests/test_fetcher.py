@@ -215,7 +215,17 @@ def test_domain_fetch_merge_marks_manual_and_errors(monkeypatch):
         }
 
     monkeypatch.setattr(domain.fetcher, "fetch", fake_fetch)
-    updated = domain.fetch_sources({"id": "r1", "result": created}, timeout=0.2)
+    plan = {
+        "verdict": "usable",
+        "risk": "low",
+        "confidence": 0.9,
+        "summary": "模型选定 A，舍弃 B",
+        "selected": ["a"],
+        "excluded": [{"source_id": "b", "reason": "按字段完整度暂不采用"}],
+        "findings": [],
+    }
+    routed = domain.apply_route(created, domain._plan_route(created, plan), "test-route")
+    updated = domain.fetch_sources({"id": "r1", "result": routed}, timeout=0.2)
     assert updated["fetch_summary"] == {"fetched": 1, "failed": 1}
     assert updated["fetch_summary"].get("manual", 0) == 0
     assert updated["status"] == "needs_review"

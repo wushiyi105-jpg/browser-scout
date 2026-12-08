@@ -282,7 +282,7 @@ def test_claim_after_config_change_uses_frozen_target_and_writes_no_run(tmp_path
     def fake(**kwargs):
         captured.update(kwargs)
         byok(store, base_url="https://changed.invalid/v1", model_name="changed-model", api_key="sk-rotated")
-        return ModelResult("should not persist", 1, 1, 1)
+        return ModelResult(json.dumps(route_plan(record), ensure_ascii=False), 1, 1, 1)
 
     monkeypatch.setattr(ai.model, "complete", fake)
     with pytest.raises(RuntimeError, match="配置"):
@@ -304,7 +304,7 @@ def test_key_change_after_claim_uses_frozen_key_and_no_orphan(tmp_path, monkeypa
     def fake(**kwargs):
         captured.update(kwargs)
         byok(store, api_key="sk-rotated")
-        return ModelResult("should not persist", 1, 1, 1)
+        return ModelResult(json.dumps(route_plan(record), ensure_ascii=False), 1, 1, 1)
 
     monkeypatch.setattr(ai.model, "complete", fake)
     with pytest.raises(RuntimeError, match="配置"):
@@ -321,7 +321,7 @@ def test_record_change_during_call_leaves_no_orphan_run(tmp_path, monkeypatch):
 
     def fake(**kwargs):
         store.update_result(record["id"], {**record["result"], "memo": "changed-during-call"}, 0)
-        return ModelResult("late", 1, 1, 1)
+        return ModelResult(json.dumps(route_plan(record), ensure_ascii=False), 1, 1, 1)
 
     monkeypatch.setattr(ai.model, "complete", fake)
     with pytest.raises(RuntimeError, match="记录"):
