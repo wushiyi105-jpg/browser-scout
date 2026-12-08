@@ -108,7 +108,7 @@ th,td{padding:9px 6px;font-size:13px}.cand-id{white-space:nowrap}.candidate-tabl
 .candidate-table td{border:0;padding:4px 0}
 .candidate-table td:before{content:attr(data-label);display:block;font-size:11px;font-weight:750;letter-spacing:.06em;color:var(--muted);margin-bottom:2px}
 .candidate-table td .tiny.muted,.candidate-table td.empty:before{display:none}
-.run-table th:nth-child(2),.run-table td:nth-child(2),.run-table th:nth-child(4),.run-table td:nth-child(4){display:none}}
+.run-table th:nth-child(2),.run-table td:nth-child(2),.run-table th:nth-child(4),.run-table td:nth-child(4){display:none}.run-table td:nth-child(1){white-space:nowrap}}
 @media(max-width:380px){h1{font-size:32px}.card{padding:15px}.btn{padding:8px 11px}}
 """
 
