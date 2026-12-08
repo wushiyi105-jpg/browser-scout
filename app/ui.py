@@ -296,7 +296,7 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
 <p class="muted">{e(result.get("route_summary"))}</p>
 <p class="tiny mono">route_digest {e(result.get("route_digest"))}</p>
 <ul class="small">{route_findings}</ul>
-<div class="split" style="margin-top:14px">{_source_table("正式采用来源", result.get("selected", []), record["id"])}
+<div class="grid" style="margin-top:14px">{_source_table("正式采用来源", result.get("selected", []), record["id"])}
 {_source_table("模型舍弃来源", result.get("excluded", []), record["id"], excluded=True)}</div></section>"""
     else:
         route_card = f"""<section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>正式模型选源</h2><span class="chip warn">尚未完成</span></div>
