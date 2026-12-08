@@ -198,7 +198,7 @@ def test_fetch_route_records_evidence_and_export(live):
             },
         )
         assert status == 303, body[:300]
-        rid = headers["Location"].rsplit("/", 1)[-1]
+        rid = headers["Location"].rsplit("/", 1)[-1].split("?", 1)[0]
         route_record(store, rid)
         status, location, body = request(port, "POST", f"/app/packs/{rid}/fetch", {})
         assert status == 303, body[:300]
