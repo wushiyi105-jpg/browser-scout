@@ -107,7 +107,8 @@ th,td{padding:9px 6px;font-size:13px}.cand-id{white-space:nowrap}.candidate-tabl
 .candidate-table tr{border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:12px}
 .candidate-table td{border:0;padding:4px 0}
 .candidate-table td:before{content:attr(data-label);display:block;font-size:11px;font-weight:750;letter-spacing:.06em;color:var(--muted);margin-bottom:2px}
-.candidate-table td .tiny.muted,.candidate-table td.empty:before{display:none}}
+.candidate-table td .tiny.muted,.candidate-table td.empty:before{display:none}
+.run-table th:nth-child(2),.run-table td:nth-child(2),.run-table th:nth-child(4),.run-table td:nth-child(4){display:none}}
 @media(max-width:380px){h1{font-size:32px}.card{padding:15px}.btn{padding:8px 11px}}
 """
 
@@ -340,7 +341,7 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
 {memo_block}<p class="tiny muted">保存会提升记录版本；之前的确认单随即失效。</p></aside>
 <section class="card"><h2>当前状态</h2><p class="muted">{e(result.get("summary"))}</p><p class="small muted">正式结果只来自模型选源；候选事实、URL 和优先级由输入与规则校验保留。</p></section></div>
 <section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>AI 运行</h2><a href="/app/ai?record_id={e(record["id"])}">全部</a></div>
-<div class="table-wrap"><table><thead><tr><th>能力</th><th>提供方</th><th>模型</th><th>tokens</th><th>时间</th></tr></thead><tbody>{runs_rows}</tbody></table></div></section>"""
+<div class="table-wrap"><table class="run-table"><thead><tr><th>能力</th><th>提供方</th><th>模型</th><th>tokens</th><th>时间</th></tr></thead><tbody>{runs_rows}</tbody></table></div></section>"""
     return layout(result.get("topic", "调查记录"), body, active="/app/packs")
 
 
