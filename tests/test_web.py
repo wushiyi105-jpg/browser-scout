@@ -70,6 +70,28 @@ def create_pack(port):
     return headers["Location"].rsplit("/", 1)[-1]
 
 
+def route_record(store, rid):
+    record = store.get(rid)
+    candidates = list(record["result"].get("candidates", []))
+    selected = [item["id"] for item in candidates[:1]]
+    excluded = [
+        {"source_id": item["id"], "reason": "按字段完整度暂不采用"}
+        for item in candidates
+        if item["id"] not in selected
+    ]
+    plan = {
+        "verdict": "needs_review" if excluded else "usable",
+        "risk": "medium" if excluded else "low",
+        "confidence": 0.9,
+        "summary": "模型根据候选事实选定正式采用来源",
+        "selected": selected,
+        "excluded": excluded,
+        "findings": [],
+    }
+    route = domain._plan_route(record["result"], plan)
+    return store.update_result(rid, domain.apply_route(record["result"], route, "web-test-route"), record["version"])
+
+
 def test_health_landing_and_help(live):
     port, _ = live
     status, _, body = request(port, "GET", "/api/health")
@@ -77,7 +99,7 @@ def test_health_landing_and_help(live):
     assert b'"schema_version": 3' in body
     status, _, body = request(port, "GET", "/")
     assert status == 200 and b"Browser Scout" in body
-    assert b"Browser Scout 0.2.2" in body
+    assert b"Browser Scout 0.3.0" in body
     status, _, body = request(port, "GET", "/help")
     assert status == 200 and "键盘".encode() in body
 
@@ -89,11 +111,12 @@ def test_create_detail_and_export_without_key_leak(live):
     assert status == 200
     assert "三家 CRM 价格与坐席".encode() in body
     assert b"crm-c" in body
-    assert "超出上限".encode() in body
+    assert "候选来源".encode() in body
+    assert "尚未完成".encode() in body
     status, headers, body = request(port, "GET", f"/app/packs/{rid}/export")
-    assert status == 200
+    assert status == 409
     assert headers["Content-Type"].startswith("application/json")
-    assert b'"key_material_included": false' in body
+    assert b'"model_routed": false' in body
     assert b"sk-" not in body
 
 
@@ -109,7 +132,7 @@ def test_form_validation_returns_400(live):
     assert "来源格式".encode() in body
 
 
-def test_settings_and_local_ai_flow(live):
+def test_settings_and_local_ai_is_rejected(live):
     port, store = live
     rid = create_pack(port)
     status, _, body = request(
@@ -126,12 +149,10 @@ def test_settings_and_local_ai_flow(live):
         },
     )
     assert status == 200 and "设置已保存".encode() in body
-    status, headers, body = request(port, "POST", f"/app/packs/{rid}/ai/judge", {})
-    assert status == 303, body[:200]
-    run_path = headers["Location"]
-    status, _, body = request(port, "GET", run_path)
-    assert status == 200 and b"judge" in body
-    assert len(store.list_runs(rid)) == 1
+    status, _, body = request(port, "POST", f"/app/packs/{rid}/ai/judge", {})
+    assert status == 400
+    assert "本地规则".encode() in body
+    assert store.list_runs(rid) == []
 
 
 def test_settings_byok_key_is_never_rendered(live):
@@ -178,6 +199,7 @@ def test_fetch_route_records_evidence_and_export(live):
         )
         assert status == 303, body[:300]
         rid = headers["Location"].rsplit("/", 1)[-1]
+        route_record(store, rid)
         status, location, body = request(port, "POST", f"/app/packs/{rid}/fetch", {})
         assert status == 303, body[:300]
         record = store.get(rid)

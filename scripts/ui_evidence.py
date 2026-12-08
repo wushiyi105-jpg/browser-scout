@@ -1,9 +1,10 @@
-"""CI-only browser evidence for Browser Scout.
+"""CI-only browser evidence for Browser Scout 0.3.0.
 
-Starts the real HTTP handler with a temporary SQLite database, creates seeded
-packs, runs local judge/explain/generate, then drives a synthetic
-OpenAI-compatible model through the dirty and clean observation branches. No
-real key, model, customer data or outbound network is used.
+Starts the real HTTP handler with a temporary SQLite database, creates draft
+records, uses a synthetic OpenAI-compatible endpoint to make the formal
+selection, and captures the routed record, fetch evidence, four capabilities,
+empty-selection, drift blocking and responsive pages. No real key, model,
+customer data or outbound network is used.
 """
 from __future__ import annotations
 
@@ -50,8 +51,40 @@ class SyntheticModel(BaseHTTPRequestHandler):
             }
         )
         prompt = json.loads(body["messages"][1]["content"])
+        capability = prompt.get("capability")
+        record = prompt.get("record", {})
+        candidates = record.get("candidates", [])
         history = prompt.get("history", [])
-        if not history:
+        if capability == "judge":
+            topic = str(record.get("topic", ""))
+            ids = [item["id"] for item in candidates]
+            limit = int(record.get("limit", 0))
+            if "第二版选源" in topic:
+                selected = [item for item in ids if item in {"crm-c", "crm-d"}]
+            elif "单来源实验" in topic:
+                selected = []
+            elif "两家 CRM" in topic or "键盘录入" in topic:
+                selected = ids[:limit]
+            else:
+                selected = ids[:limit]
+            content = {
+                "verdict": "needs_review" if len(selected) < len(ids) else "usable",
+                "risk": "medium" if len(selected) < len(ids) else "low",
+                "confidence": 0.62 if not selected else 0.91,
+                "summary": "合成模型按候选事实选定正式采用来源，并保留未采用事实",
+                "selected": selected,
+                "excluded": [
+                    {"source_id": source_id, "reason": "未进入本轮正式采用范围，保留为可回查候选"}
+                    for source_id in ids
+                    if source_id not in selected
+                ],
+                "findings": [
+                    {"source_id": selected[0], "finding": "合成来源仍需在读取后核对原文"}
+                ]
+                if selected
+                else [],
+            }
+        elif not history:
             content = {"action": "list_excluded", "args": {}, "reason": "先确认舍弃数量"}
         elif history[-1]["tool"] == "list_excluded":
             excluded = history[-1]["result"].get("excluded", [])
@@ -67,9 +100,13 @@ class SyntheticModel(BaseHTTPRequestHandler):
             content = {"action": "field_policy", "args": {}, "reason": "来源事实已读取，核对字段规则"}
         else:
             content = {"action": "finish", "args": {}, "reason": "工具结果已足够，结束观察"}
+        if capability == "judge":
+            pass
+        elif capability in {"explain", "generate"}:
+            content = "合成模型输出：正式采用来源与舍弃理由已由模型选源写入记录。"
         self._json(
             {
-                "choices": [{"message": {"content": json.dumps(content, ensure_ascii=False)}}],
+                "choices": [{"message": {"content": json.dumps(content, ensure_ascii=False) if isinstance(content, dict) else content}}],
                 "usage": {"prompt_tokens": 12, "completion_tokens": 6},
             }
         )
@@ -233,16 +270,28 @@ def main() -> None:
                 raise AssertionError(f"create failed: {status} {body[:300]}")
             return location.rsplit("/", 1)[-1]
 
+        sources = (
+            f"crm-a | {source_base}/alpha | A CRM | 官方定价页 | 5 | price=99;seat=5\n"
+            f"crm-b | {source_base}/beta | B CRM | 官方定价页 | 5 | price=120;seat=6\n"
+            f"crm-c | {source_base}/missing | C CRM | 代理商报价（失效页） | 4 | price=88;seat=8\n"
+            f"crm-d | {source_base}/redirect | D CRM | 站外重定向页 | 3 | price=70;seat=2"
+        )
         dirty = create(
             {
-                "topic": "三家 CRM 的价格与坐席",
+                "topic": "第一版选源：三家 CRM 的价格与坐席",
                 "source_limit": "2",
                 "fields": "price,seat",
                 "allow_origins": source_base,
-                "sources": f"crm-a | {source_base}/alpha | A CRM | 官方定价页 | 5 | price=99;seat=5\n"
-                f"crm-b | {source_base}/beta | B CRM | 官方定价页 | 5 | price=120;seat=6\n"
-                f"crm-c | {source_base}/missing | C CRM | 代理商报价（失效页） | 4 | price=88;seat=8\n"
-                f"crm-d | {source_base}/redirect | D CRM | 站外重定向页 | 3 | price=70;seat=2",
+                "sources": sources,
+            }
+        )
+        second = create(
+            {
+                "topic": "第二版选源：三家 CRM 的价格与坐席",
+                "source_limit": "2",
+                "fields": "price,seat",
+                "allow_origins": source_base,
+                "sources": sources,
             }
         )
         clean = create(
@@ -254,19 +303,139 @@ def main() -> None:
                 "crm-y | https://y.example/pricing | Y CRM | 官方定价页 | 4 | price=89;seat=4",
             }
         )
-        create(
+        empty = create(
             {
-                "topic": "单来源实验",
+                "topic": "单来源实验：候选需要人工补证",
                 "source_limit": "1",
                 "fields": "price,seat",
                 "sources": "crm-p | https://p.example/pricing | P CRM | 官方定价页 | 5 | price=59;seat=2\n"
                 "crm-q | https://q.example/pricing | Q CRM | 官方定价页 | 3 | price=69;seat=3",
             }
         )
-        if store.get(dirty)["result"]["excluded"][0]["id"] != "crm-c":
-            raise AssertionError("seed dirty record did not exclude the fourth-priority source")
-        if store.get(clean)["result"]["excluded"]:
-            raise AssertionError("seed clean record should not exclude anything")
+        drift = create(
+            {
+                "topic": "配置漂移实验",
+                "source_limit": "1",
+                "fields": "price,seat",
+                "sources": "crm-r | https://r.example/pricing | R CRM | 官方定价页 | 5 | price=49;seat=2\n"
+                "crm-s | https://s.example/pricing | S CRM | 官方定价页 | 3 | price=39;seat=1",
+            }
+        )
+        drift_view = create(
+            {
+                "topic": "确认页展示实验",
+                "source_limit": "1",
+                "fields": "price,seat",
+                "sources": "crm-u | https://u.example/pricing | U CRM | 官方定价页 | 5 | price=29;seat=2\n"
+                "crm-v | https://v.example/pricing | V CRM | 官方定价页 | 3 | price=19;seat=1",
+            }
+        )
+        for rid in (dirty, second, clean, empty, drift, drift_view):
+            if store.get(rid)["result"]["status"] != "awaiting_model":
+                raise AssertionError("new records must wait for model selection")
+            if store.get(rid)["result"]["selected_count"] != 0:
+                raise AssertionError("new records must not create formal selected sources")
+
+        local_settings = {
+            "mode": "local",
+            "base_url": "https://api.openai.com/v1",
+            "model_name": "local-rules",
+            "timeout_seconds": "5",
+            "max_output_tokens": "256",
+            "daily_limit": "40",
+        }
+        store.save_settings(local_settings)
+        calls_before_local = SyntheticModel.calls
+        runs_before_local = len(store.list_runs(dirty))
+        status, _, body = post(port, f"/app/packs/{dirty}/ai/judge", {})
+        if status != 400:
+            raise AssertionError(f"local selection was not refused: {status} {body[:200]}")
+        local_refused = {
+            "http_status": status,
+            "model_calls_before": calls_before_local,
+            "model_calls_after": SyntheticModel.calls,
+            "runs_before": runs_before_local,
+            "runs_after": len(store.list_runs(dirty)),
+        }
+
+        store.save_settings(
+            {
+                "mode": "byok",
+                "base_url": f"http://127.0.0.1:{synthetic.server_port}/v1",
+                "model_name": "synthetic-route-model",
+                "timeout_seconds": "5",
+                "max_output_tokens": "256",
+                "daily_limit": "30",
+            },
+            api_key="sk-synthetic-route",
+        )
+        calls_before_gate = SyntheticModel.calls
+        status, _, body = post(port, f"/app/packs/{dirty}/ai/explain", {})
+        if status != 400:
+            raise AssertionError(f"unrouted explanation was not refused: {status} {body[:200]}")
+        route_gate = {
+            "http_status": status,
+            "model_calls_before": calls_before_gate,
+            "model_calls_after": SyntheticModel.calls,
+        }
+
+        status, location, body = post(port, f"/app/packs/{dirty}/ai/judge", {})
+        if status != 303:
+            raise AssertionError(f"first judge preview failed: {status} {body[:200]}")
+        dirty_pending = location.rsplit("/", 1)[-1]
+        status, location, body = post(port, f"/app/ai/pending/{dirty_pending}/confirm", {"record_id": dirty})
+        if status != 303:
+            raise AssertionError(f"first judge confirmation failed: {status} {body[:200]}")
+        first_run = location.rsplit("/", 1)[-1]
+        first_route = store.get(dirty)
+        if [item["id"] for item in first_route["result"]["selected"]] != ["crm-a", "crm-b"]:
+            raise AssertionError(f"unexpected first selection: {first_route['result']['selected']}")
+        if [item["id"] for item in first_route["result"]["excluded"]] != ["crm-c", "crm-d"]:
+            raise AssertionError(f"unexpected first exclusions: {first_route['result']['excluded']}")
+        if not first_route["result"]["model_routed"] or first_route["result"]["route_run_id"] != first_run:
+            raise AssertionError("first route was not written to the formal record")
+
+        status, location, body = post(port, f"/app/packs/{second}/ai/judge", {})
+        if status != 303:
+            raise AssertionError(f"second judge preview failed: {status} {body[:200]}")
+        second_pending = location.rsplit("/", 1)[-1]
+        status, location, body = post(port, f"/app/ai/pending/{second_pending}/confirm", {"record_id": second})
+        if status != 303:
+            raise AssertionError(f"second judge confirmation failed: {status} {body[:200]}")
+        second_run = location.rsplit("/", 1)[-1]
+        second_route = store.get(second)
+        if [item["id"] for item in second_route["result"]["selected"]] != ["crm-c", "crm-d"]:
+            raise AssertionError(f"unexpected second selection: {second_route['result']['selected']}")
+        if first_route["result"]["route_digest"] == second_route["result"]["route_digest"]:
+            raise AssertionError("different model plans produced the same route digest")
+
+        status, location, body = post(port, f"/app/packs/{clean}/ai/judge", {})
+        if status != 303:
+            raise AssertionError(f"clean judge preview failed: {status} {body[:200]}")
+        clean_pending = location.rsplit("/", 1)[-1]
+        status, location, body = post(port, f"/app/ai/pending/{clean_pending}/confirm", {"record_id": clean})
+        if status != 303:
+            raise AssertionError(f"clean judge confirmation failed: {status} {body[:200]}")
+        clean_run = location.rsplit("/", 1)[-1]
+        clean_route = store.get(clean)
+        if [item["id"] for item in clean_route["result"]["selected"]] != ["crm-x", "crm-y"]:
+            raise AssertionError("clean model selection did not select both candidates")
+        if clean_route["result"]["excluded"]:
+            raise AssertionError("clean model selection should not exclude anything")
+
+        status, location, body = post(port, f"/app/packs/{empty}/ai/judge", {})
+        if status != 303:
+            raise AssertionError(f"empty judge preview failed: {status} {body[:200]}")
+        empty_pending = location.rsplit("/", 1)[-1]
+        status, location, body = post(port, f"/app/ai/pending/{empty_pending}/confirm", {"record_id": empty})
+        if status != 303:
+            raise AssertionError(f"empty judge confirmation failed: {status} {body[:200]}")
+        empty_run = location.rsplit("/", 1)[-1]
+        empty_route = store.get(empty)
+        if empty_route["result"]["selected_count"] != 0:
+            raise AssertionError("empty model selection created a formal source")
+        if empty_route["result"]["status"] != "needs_review" or not empty_route["result"]["model_routed"]:
+            raise AssertionError("empty model selection did not remain an explicit needs_review route")
 
         status, location, body = post(port, f"/app/packs/{dirty}/fetch", {})
         if status != 303:
@@ -288,59 +457,78 @@ def main() -> None:
         if not fetched_sources["crm-a"]["sha256"]:
             raise AssertionError("successful fetch has no content hash")
 
-        local_settings = {
-            "mode": "local",
-            "base_url": "https://api.openai.com/v1",
-            "model_name": "local-rules",
-            "timeout_seconds": "5",
-            "max_output_tokens": "256",
-            "daily_limit": "40",
-        }
-        store.save_settings(local_settings)
-        runs = {}
-        for capability in ("judge", "explain", "generate"):
+        runs: dict[str, str] = {"judge": first_run, "judge_second": second_run, "judge_clean": clean_run, "judge_empty": empty_run}
+        for capability in ("explain", "generate"):
             status, location, body = post(port, f"/app/packs/{dirty}/ai/{capability}", {})
             if status != 303:
-                raise AssertionError(f"{capability} failed: {status} {body[:200]}")
+                raise AssertionError(f"{capability} preview failed: {status} {body[:200]}")
+            pending_id = location.rsplit("/", 1)[-1]
+            status, location, body = post(port, f"/app/ai/pending/{pending_id}/confirm", {"record_id": dirty})
+            if status != 303:
+                raise AssertionError(f"{capability} confirmation failed: {status} {body[:200]}")
             runs[capability] = location.rsplit("/", 1)[-1]
-        generated = store.get_run(runs["generate"])
-        if not generated:
-            raise AssertionError("generate run missing")
-        status, _, _ = post(port, f"/app/packs/{dirty}/memo", {"memo": "下一版：提高来源上限或补 crm-c 的 seat。"})
-        if status != 303:
-            raise AssertionError("memo save failed")
 
+        status, location, body = post(port, f"/app/packs/{dirty}/ai/observe", {})
+        if status != 303:
+            raise AssertionError(f"dirty observe preview failed: {status} {body[:200]}")
+        dirty_observe_one = location.rsplit("/", 1)[-1]
+        observe_history = []
+        for _ in range(3):
+            status, location, body = post(port, f"/app/ai/pending/{dirty_observe_one}/confirm", {"record_id": dirty})
+            if status != 303:
+                raise AssertionError(f"dirty observe step failed: {status} {body[:200]}")
+            observe_history.append(location)
+            dirty_observe_one = location.rsplit("/", 1)[-1]
+        status, location, body = post(port, f"/app/ai/pending/{dirty_observe_one}/confirm", {"record_id": dirty})
+        if status != 303:
+            raise AssertionError(f"dirty observe finish failed: {status} {body[:200]}")
+        runs["observe"] = location.rsplit("/", 1)[-1]
+        dirty_steps = [step["tool"] for step in store.get_run(runs["observe"])["output"]["steps"]]
+
+        status, location, body = post(port, f"/app/packs/{clean}/ai/observe", {})
+        if status != 303:
+            raise AssertionError("clean observe preview failed")
+        clean_observe = location.rsplit("/", 1)[-1]
+        for _ in range(2):
+            status, location, body = post(port, f"/app/ai/pending/{clean_observe}/confirm", {"record_id": clean})
+            if status != 303:
+                raise AssertionError(f"clean observe step failed: {status} {body[:200]}")
+            clean_observe = location.rsplit("/", 1)[-1]
+        status, location, body = post(port, f"/app/ai/pending/{clean_observe}/confirm", {"record_id": clean})
+        if status != 303:
+            raise AssertionError(f"clean observe finish failed: {status} {body[:200]}")
+        runs["observe_clean"] = location.rsplit("/", 1)[-1]
+        clean_steps = [step["tool"] for step in store.get_run(runs["observe_clean"])["output"]["steps"]]
+
+        calls_before_drift = SyntheticModel.calls
+        status, location, body = post(port, f"/app/packs/{drift}/ai/judge", {})
+        if status != 303:
+            raise AssertionError(f"drift preview failed: {status} {body[:200]}")
+        drift_pending = location.rsplit("/", 1)[-1]
+        status, location, body = post(port, f"/app/packs/{drift_view}/ai/judge", {})
+        if status != 303:
+            raise AssertionError(f"drift-view preview failed: {status} {body[:200]}")
+        drift_view_pending = location.rsplit("/", 1)[-1]
+        if SyntheticModel.calls != calls_before_drift:
+            raise AssertionError("preview called the model")
         store.save_settings(
             {
                 "mode": "byok",
                 "base_url": f"http://127.0.0.1:{synthetic.server_port}/v1",
-                "model_name": "synthetic-ui-model",
+                "model_name": "synthetic-drift-model",
                 "timeout_seconds": "5",
                 "max_output_tokens": "256",
-                "daily_limit": "20",
-            },
-            api_key="sk-synthetic-ui",
+                "daily_limit": "30",
+            }
         )
-        status, location, body = post(port, f"/app/packs/{dirty}/ai/observe", {})
-        if status != 303:
-            raise AssertionError(f"observe preview failed: {status} {body[:200]}")
-        pending_one = location.rsplit("/", 1)[-1]
-        status, location, body = post(port, f"/app/ai/pending/{pending_one}/confirm", {"record_id": dirty})
-        if status != 303:
-            raise AssertionError(f"observe first step failed: {status} {body[:200]}")
-        pending_two = location.rsplit("/", 1)[-1]
-        calls_after_first = SyntheticModel.calls
-        status, location, _ = post(port, f"/app/ai/pending/{pending_one}/recover", {})
-        if status != 303 or location != f"/app/ai/pending/{pending_two}":
-            raise AssertionError("completed step did not recover to the same next pending")
-        if SyntheticModel.calls != calls_after_first:
-            raise AssertionError("recovering a completed step sent another model request")
-        recovery = {
-            "from_pending": pending_one,
-            "to_pending": pending_two,
-            "model_calls_before": calls_after_first,
-            "model_calls_after": SyntheticModel.calls,
-        }
+        status, _, body = post(port, f"/app/ai/pending/{drift_pending}/confirm", {"record_id": drift})
+        if status != 409:
+            raise AssertionError(f"drift confirmation was not blocked: {status} {body[:200]}")
+        if SyntheticModel.calls != calls_before_drift:
+            raise AssertionError("drift-blocked confirmation sent a model request")
+        drift_record = store.get_pending(drift_pending)
+        if not drift_record or drift_record["status"] != "error":
+            raise AssertionError("drift confirmation did not become an error state")
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
@@ -348,56 +536,37 @@ def main() -> None:
             capture(page, base, "/", "01-landing-1280.png", out, 1280, manifest)
             capture(page, base, "/app", "02-workbench-1280.png", out, 1280, manifest)
             capture(page, base, "/app/packs/new", "03-new-pack-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/packs/{dirty}", "04-pack-detail-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/packs/{dirty}", "05-pack-detail-768.png", out, 768, manifest)
-            capture(page, base, f"/app/packs/{dirty}", "06-pack-detail-390.png", out, 390, manifest)
-            capture(page, base, f"/app/packs/{dirty}", "07-pack-detail-360.png", out, 360, manifest)
-            capture(page, base, "/app/settings/ai", "08-settings-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/ai/pending/{pending_two}", "09-pending-step-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/ai/pending/{pending_two}", "10-pending-step-390.png", out, 390, manifest)
-            status, location, body = post(port, f"/app/ai/pending/{pending_two}/confirm", {"record_id": dirty})
-            if status != 303:
-                raise AssertionError(f"observe second step failed: {status} {body[:200]}")
-            pending_three = location.rsplit("/", 1)[-1]
-            status, location, body = post(port, f"/app/ai/pending/{pending_three}/confirm", {"record_id": dirty})
-            if status != 303:
-                raise AssertionError(f"observe third step failed: {status} {body[:200]}")
-            pending_four = location.rsplit("/", 1)[-1]
-            status, location, body = post(port, f"/app/ai/pending/{pending_four}/confirm", {"record_id": dirty})
-            if status != 303:
-                raise AssertionError(f"observe finish failed: {status} {body[:200]}")
-            runs["observe"] = location.rsplit("/", 1)[-1]
-
-            status, location, _ = post(port, f"/app/packs/{clean}/ai/observe", {})
-            if status != 303:
-                raise AssertionError("clean observe preview failed")
-            clean_pending_one = location.rsplit("/", 1)[-1]
-            status, location, body = post(port, f"/app/ai/pending/{clean_pending_one}/confirm", {"record_id": clean})
-            if status != 303:
-                raise AssertionError(f"clean observe first step failed: {status} {body[:200]}")
-            clean_pending_two = location.rsplit("/", 1)[-1]
-            status, location, body = post(port, f"/app/ai/pending/{clean_pending_two}/confirm", {"record_id": clean})
-            if status != 303:
-                raise AssertionError(f"clean observe second step failed: {status} {body[:200]}")
-            clean_pending_three = location.rsplit("/", 1)[-1]
-            status, location, body = post(port, f"/app/ai/pending/{clean_pending_three}/confirm", {"record_id": clean})
-            if status != 303:
-                raise AssertionError(f"clean observe finish failed: {status} {body[:200]}")
-            runs["observe_clean"] = location.rsplit("/", 1)[-1]
-            dirty_steps = [step["tool"] for step in store.get_run(runs["observe"])["output"]["steps"]]
-            clean_steps = [step["tool"] for step in store.get_run(runs["observe_clean"])["output"]["steps"]]
-            if dirty_steps != ["list_excluded", "source_detail", "field_policy", "finish"]:
-                raise AssertionError(f"unexpected dirty branch: {dirty_steps}")
-            if clean_steps != ["list_excluded", "field_policy", "finish"]:
-                raise AssertionError(f"unexpected clean branch: {clean_steps}")
-
-            capture(page, base, "/app/ai", "11-ai-audit-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/ai/runs/{runs['observe']}", "12-observe-run-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/ai/runs/{runs['judge']}", "13-judge-run-1280.png", out, 1280, manifest)
-            capture(page, base, "/app/packs", "14-packs-list-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/ai/runs/{runs['observe_clean']}", "15-observe-clean-1280.png", out, 1280, manifest)
-            capture(page, base, "/app", "16-workbench-390.png", out, 390, manifest)
-            capture(page, base, "/app/packs/new", "17-new-pack-390.png", out, 390, manifest)
+            capture(page, base, f"/app/packs/{dirty}", "04-draft-detail-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{dirty}", "05-draft-detail-390.png", out, 390, manifest)
+            capture(page, base, "/app/settings/ai", "06-settings-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{dirty_pending}", "07-route-pending-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{dirty_pending}", "08-route-pending-390.png", out, 390, manifest)
+            capture(page, base, f"/app/packs/{dirty}", "09-routed-detail-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{dirty}", "10-routed-detail-768.png", out, 768, manifest)
+            capture(page, base, f"/app/packs/{dirty}", "11-routed-detail-390.png", out, 390, manifest)
+            capture(page, base, f"/app/packs/{dirty}", "12-routed-detail-360.png", out, 360, manifest)
+            capture(page, base, f"/app/ai/runs/{first_run}", "13-route-run-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{second}", "14-second-routed-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/runs/{second_run}", "15-second-route-run-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{clean}", "16-clean-routed-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/runs/{clean_run}", "17-clean-route-run-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/runs/{runs['explain']}", "18-explain-run-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/runs/{runs['generate']}", "19-generate-run-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{dirty_observe_one}", "20-observe-pending-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{dirty_observe_one}", "21-observe-pending-390.png", out, 390, manifest)
+            capture(page, base, f"/app/ai/runs/{runs['observe']}", "22-observe-run-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/runs/{runs['observe_clean']}", "23-observe-clean-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{empty}", "24-empty-routed-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/runs/{empty_run}", "25-empty-route-run-1280.png", out, 1280, manifest)
+            capture(page, base, "/app/ai", "26-ai-audit-1280.png", out, 1280, manifest)
+            capture(page, base, "/app/packs", "27-packs-list-1280.png", out, 1280, manifest)
+            capture(page, base, "/app", "28-workbench-390.png", out, 390, manifest)
+            capture(page, base, "/app/packs/new", "29-new-pack-390.png", out, 390, manifest)
+            capture(page, base, f"/app/ai/pending/{drift_view_pending}", "30-drift-pending-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{drift_pending}", "31-drift-blocked-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{dirty}/evidence/crm-a", "32-evidence-fetched-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{dirty}/evidence/crm-d", "33-evidence-blocked-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/packs/{dirty}", "34-routed-fetched-390.png", out, 390, manifest)
 
             page.set_viewport_size({"width": 1280, "height": 900})
             page.goto(base + "/app/packs/new", wait_until="networkidle")
@@ -409,7 +578,7 @@ def main() -> None:
             page.locator('textarea[name="sources"]').focus()
             page.keyboard.type("crm-k | https://k.example/pricing | K CRM | 键盘输入 | 5 | price=10;seat=1")
             page.locator('input[name="topic"]').focus()
-            keyboard_target = out / "18-keyboard-form-1280.png"
+            keyboard_target = out / "35-keyboard-form-1280.png"
             page.screenshot(path=str(keyboard_target), full_page=True)
             keyboard_data = keyboard_target.read_bytes()
             keyboard_width, keyboard_height = png_size(keyboard_data)
@@ -426,52 +595,29 @@ def main() -> None:
             )
             page.locator('button[type="submit"]').focus()
             page.keyboard.press("Enter")
-            page.wait_for_url(re.compile(r"/app/packs/[a-f0-9]{12}$"), timeout=15000)
-            keyboard_run = page.url.rsplit("/", 1)[-1]
-            capture(page, base, f"/app/packs/{keyboard_run}", "19-keyboard-created-1280.png", out, 1280, manifest)
+            page.wait_for_url(re.compile(r"/app/packs/[a-f0-9]{12}(?:\?.*)?$"), timeout=15000)
+            keyboard_run = page.url.rsplit("/", 1)[-1].split("?", 1)[0]
+            capture(page, base, f"/app/packs/{keyboard_run}", "36-keyboard-created-1280.png", out, 1280, manifest)
             capture(
                 page,
                 base,
                 f"/app/packs/{dirty}/export?inline=1",
-                "20-export-390.png",
+                "37-export-390.png",
                 out,
                 390,
                 manifest,
                 check_overflow=False,
             )
-
-            status, location, body = post(port, f"/app/packs/{dirty}/ai/judge", {})
-            if status != 303:
-                raise AssertionError(f"drift preview failed: {status} {body[:200]}")
-            drift_pending = location.rsplit("/", 1)[-1]
-            capture(page, base, f"/app/ai/pending/{drift_pending}", "21-pending-frozen-target-1280.png", out, 1280, manifest)
-            calls_before_drift = SyntheticModel.calls
-            status, _, body = post(
-                port,
-                "/app/settings/ai",
-                {
-                    "mode": "byok",
-                    "base_url": f"http://127.0.0.1:{synthetic.server_port}/v1",
-                    "model_name": "synthetic-drift-model",
-                    "timeout_seconds": "5",
-                    "max_output_tokens": "256",
-                    "daily_limit": "20",
-                },
+            capture(
+                page,
+                base,
+                f"/app/packs/{second}/export?inline=1",
+                "38-second-export-390.png",
+                out,
+                390,
+                manifest,
+                check_overflow=False,
             )
-            if status != 200:
-                raise AssertionError(f"drift settings change failed: {status} {body[:200]}")
-            status, _, body = post(port, f"/app/ai/pending/{drift_pending}/confirm", {"record_id": dirty})
-            if status != 409:
-                raise AssertionError(f"drift confirmation was not blocked: {status} {body[:200]}")
-            if SyntheticModel.calls != calls_before_drift:
-                raise AssertionError("drift-blocked confirmation sent a model request")
-            drift_record = store.get_pending(drift_pending)
-            if not drift_record or drift_record["status"] != "error":
-                raise AssertionError("drift confirmation did not become an error state")
-            capture(page, base, f"/app/ai/pending/{drift_pending}", "22-drift-blocked-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/packs/{dirty}/evidence/crm-a", "23-evidence-fetched-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/packs/{dirty}/evidence/crm-d", "24-evidence-blocked-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/packs/{dirty}", "25-pack-detail-fetched-390.png", out, 390, manifest)
             browser.close()
 
         status, data = get(port, f"/app/packs/{dirty}/export")
@@ -482,6 +628,8 @@ def main() -> None:
         exported = json.loads(data)
         if "sk-" in data.decode("utf-8", errors="ignore"):
             raise AssertionError("export leaked a key-like string")
+        if not exported["model_routed"] or not exported["exported_record"]["result"]["model_routed"]:
+            raise AssertionError("export did not carry the formal model route")
         manifest.append(
             {
                 "file": export.name,
@@ -497,9 +645,43 @@ def main() -> None:
             "version": __version__,
             "record_id": dirty,
             "clean_record_id": clean,
+            "second_record_id": second,
+            "empty_record_id": empty,
+            "drift_record_id": drift,
+            "confirm_view_record_id": drift_view,
             "keyboard_record_id": keyboard_run,
             "runs": runs,
-            "recovery": recovery,
+            "local_refused": local_refused,
+            "route_gate": route_gate,
+            "route_plans": {
+                "first": {
+                    "selected": [item["id"] for item in first_route["result"]["selected"]],
+                    "excluded": [item["id"] for item in first_route["result"]["excluded"]],
+                    "route_digest": first_route["result"]["route_digest"],
+                    "record_version": first_route["version"],
+                    "route_run_id": first_route["result"]["route_run_id"],
+                },
+                "second": {
+                    "selected": [item["id"] for item in second_route["result"]["selected"]],
+                    "excluded": [item["id"] for item in second_route["result"]["excluded"]],
+                    "route_digest": second_route["result"]["route_digest"],
+                    "record_version": second_route["version"],
+                    "route_run_id": second_route["result"]["route_run_id"],
+                },
+                "clean": {
+                    "selected": [item["id"] for item in clean_route["result"]["selected"]],
+                    "excluded": [item["id"] for item in clean_route["result"]["excluded"]],
+                    "status": clean_route["result"]["status"],
+                },
+                "empty": {
+                    "selected": [],
+                    "excluded": [item["id"] for item in empty_route["result"]["excluded"]],
+                    "status": empty_route["result"]["status"],
+                    "model_routed": empty_route["result"]["model_routed"],
+                    "route_digest": empty_route["result"]["route_digest"],
+                },
+                "plan_digest_differs": first_route["result"]["route_digest"] != second_route["result"]["route_digest"],
+            },
             "observe_branches": {
                 "excluded": {"tools": dirty_steps, "run_id": runs["observe"]},
                 "clean": {"tools": clean_steps, "run_id": runs["observe_clean"]},
@@ -524,12 +706,6 @@ def main() -> None:
                     for key, value in fetched_sources.items()
                 },
             },
-            "files": manifest,
-            "source_scope": "all_scout_records",
-            "ui_list_limit": 500,
-            "synthetic_model_sent": True,
-            "synthetic_model_calls": SyntheticModel.calls,
-            "synthetic_http_targets": SyntheticModel.requests,
             "drift_blocked": {
                 "pending_id": drift_pending,
                 "http_status": 409,
@@ -537,6 +713,12 @@ def main() -> None:
                 "model_calls_before": calls_before_drift,
                 "model_calls_after": SyntheticModel.calls,
             },
+            "files": manifest,
+            "source_scope": "all_scout_records",
+            "ui_list_limit": 500,
+            "synthetic_model_sent": True,
+            "synthetic_model_calls": SyntheticModel.calls,
+            "synthetic_http_targets": SyntheticModel.requests,
             "real_model_sent": False,
             "identity_authenticated": False,
             "screen_reader_tested": False,

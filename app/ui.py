@@ -129,7 +129,7 @@ def pct(value: Any) -> str:
 
 def status_chip(result: dict[str, Any]) -> str:
     status = str(result.get("status", "collected"))
-    cls = "warn" if status == "needs_review" else "ok"
+    cls = "warn" if status in {"needs_review", "awaiting_model"} else "ok"
     return f'<span class="chip {cls}">{e(domain.STATUS_LABEL.get(status, status))}</span>'
 
 
@@ -153,19 +153,19 @@ def page_landing(context: dict[str, Any]) -> str:
 <section class="hero"><div>
 <div class="eyebrow">Source-bound research workbench</div>
 <h1>把来源收进范围，<br>把出处和取舍留下证据。</h1>
-<p class="lead">{e(domain.TAGLINE)} 先按优先级与字段完整度收拢来源，再在批准站点内读取原文并留下 URL、时间、状态与片段证据；判断、解释、生成与观察四项能力复核同一批来源，BYOK 请求在发送前逐次预览确认。</p>
+<p class="lead">{e(domain.TAGLINE)} 规则先建立候选事实索引；BYOK 模型从候选中选定正式采用来源，并逐条说明为什么舍弃其余候选。正式记录完成模型选源后，才允许在批准站点内读取原文、解释、生成与观察；每次外发都在发送前预览确认。</p>
 <div class="actions"><a class="btn" href="/app/packs/new">新建调查记录</a><a class="btn ghost" href="/app">进入工作台</a></div>
-<div class="pill-row"><span class="chip ok">批准站点内读取</span><span class="chip">片段与 SHA-256</span><span class="chip">本地规则零外发</span><span class="chip">可恢复确认</span></div>
+<div class="pill-row"><span class="chip ok">批准站点内读取</span><span class="chip">片段与 SHA-256</span><span class="chip">模型选源硬校验</span><span class="chip">可恢复确认</span></div>
 </div><aside class="hero-card">
 <div class="metric"><span>调查记录</span><b>{context['total']}</b></div>
 <div class="metric"><span>平均来源使用率</span><b>{pct(context['average_utilization'])}</b></div>
 <div class="metric"><span>四项能力</span><b>4</b></div>
-<div class="metric"><span>外发策略</span><b class="small">预览后确认</b></div>
+<div class="metric"><span>正式选源</span><b class="small">模型决定</b></div>
 </aside></section>
 <section class="grid g4">
-<div class="card"><h3>1 · 收拢</h3><p class="muted small">输入来源、URL、优先级与来源上限，得到采用和舍弃清单。</p></div>
-<div class="card"><h3>2 · 读取 / 判断</h3><p class="muted small">在批准站点内读取原文，再检查超上限、高优先级遗漏、缺失字段和读取异常。</p></div>
-<div class="card"><h3>3 · 解释 / 生成</h3><p class="muted small">逐条解释出处，生成带 URL、读取时间和原文片段的可编辑比较表。</p></div>
+<div class="card"><h3>1 · 建候选</h3><p class="muted small">输入来源、URL、优先级与来源上限；规则只解析事实并标出缺失字段。</p></div>
+<div class="card"><h3>2 · 模型选源</h3><p class="muted small">模型从候选中选定正式采用来源，逐条给出舍弃理由；程序校验覆盖、上限和 URL 原样。</p></div>
+<div class="card"><h3>3 · 读取 / 解释</h3><p class="muted small">正式选源后在批准站点内读取原文，生成带 URL、读取时间和原文片段的可编辑比较表。</p></div>
 <div class="card"><h3>4 · 观察</h3><p class="muted small">按真实工具结果分支，不靠预排脚本假装检查。</p></div>
 </section>"""
     return layout("首页", body)
@@ -174,7 +174,7 @@ def page_landing(context: dict[str, Any]) -> str:
 def page_workbench(context: dict[str, Any], runs: list[dict[str, Any]], pending: list[dict[str, Any]]) -> str:
     recent = "".join(
         f'<a class="pack-row" href="/app/packs/{e(item["id"])}"><div><b>{e(item.get("topic"))}</b>'
-        f'<div class="small muted">{e(item.get("status"))} · 采用 {e(item.get("selected_count"))}/{e(item.get("limit"))} 条</div></div>'
+        f'<div class="small muted">{e(domain.STATUS_LABEL.get(item.get("status"), item.get("status")))} · 采用 {e(item.get("selected_count"))}/{e(item.get("limit"))} 条</div></div>'
         f'<span class="chip">{e(item["id"])}</span></a>'
         for item in context["recent"]
     ) or '<div class="empty">还没有调查记录。先创建一个。</div>'
@@ -197,7 +197,7 @@ def page_workbench(context: dict[str, Any], runs: list[dict[str, Any]], pending:
 <div class="kpi"><span class="small muted">待确认</span><b>{len(pending)}</b></div>
 </section>
 <div class="split" style="margin-top:22px"><section class="card"><div class="section-head" style="margin-top:0"><h2>最近的调查</h2><a href="/app/packs">全部</a></div>{recent}</section>
-<aside class="card"><h2>下一步</h2><p class="small muted">先打开一个有舍弃来源的记录，运行“判断”；如需外发，再在模型设置里切到 BYOK 并逐次确认。</p>
+<aside class="card"><h2>下一步</h2><p class="small muted">新建记录先等待 BYOK 模型选源；模型选定正式采用来源后，才可读取、解释、生成和观察。每次外发仍需逐次确认。</p>
 <div class="actions"><a class="btn ghost small" href="/app/packs">浏览列表</a><a class="btn quiet small" href="/app/settings/ai">模型设置</a></div></aside></div>
 <section class="card" style="margin-top:22px"><div class="section-head" style="margin-top:0"><h2>最近 AI 运行</h2><a href="/app/ai">全部记录</a></div>
 <div class="table-wrap"><table><thead><tr><th>能力</th><th>提供方</th><th>模型</th><th>时间</th></tr></thead><tbody>{run_rows}</tbody></table></div></section>"""
@@ -234,11 +234,11 @@ def page_new(error: str = "", form: dict[str, str] | None = None) -> str:
 <label for="source_limit">来源上限</label><input id="source_limit" name="source_limit" type="number" min="1" max="50" required value="{e(form.get('source_limit','2'))}">
 <label for="fields">比较字段</label><input id="fields" name="fields" maxlength="300" required value="{e(form.get('fields','price,seat'))}" placeholder="price,seat">
 <label for="sources">来源</label><textarea id="sources" name="sources" required placeholder="crm-a | https://a.example/pricing | A CRM | 官方定价页 | 5 | price=99;seat=5&#10;crm-b | https://b.example/pricing | B CRM | 官方定价页 | 4 | price=120">{e(form.get('sources',''))}</textarea>
-<div class="hint">id | URL | 标题 | 摘要 | 优先级 1-5 | key=value;key=value。先按优先级、再按缺失字段少排序。</div>
+<div class="hint">id | URL | 标题 | 摘要 | 优先级 1-5 | key=value;key=value。来源先进入候选索引；正式采用哪些来源由 BYOK 模型选源决定。</div>
 <label for="allow_origins">批准读取的站点（可选）</label><input id="allow_origins" name="allow_origins" maxlength="600" value="{e(form.get('allow_origins',''))}" placeholder="https://a.example, https://b.example">
 <div class="hint">留空时只批准来源 URL 自己的站点。读取只发 GET，不跟随批准范围外的重定向；单页最多 64 KiB，连接、重定向和正文分片共享同一 4 秒总时限。</div>
-<div class="actions" style="margin-top:18px"><button class="btn" type="submit">收拢并打开</button><a class="btn quiet" href="/app/packs">取消</a></div></section>
-<aside class="card"><h3>会被记录什么</h3><ul class="small muted"><li>采用与舍弃、原因、来源使用率</li><li>每条来源的 URL、摘要与缺失字段</li><li>实际读取 URL、时间、HTTP 状态、原文片段与 SHA-256</li><li>记录版本与更新时间</li><li>四项 AI 能力运行与工具步骤</li><li>BYOK 确认单与配置代际</li></ul>
+<div class="actions" style="margin-top:18px"><button class="btn" type="submit">创建并等待模型选源</button><a class="btn quiet" href="/app/packs">取消</a></div></section>
+<aside class="card"><h3>会被记录什么</h3><ul class="small muted"><li>候选来源、模型选定与舍弃理由</li><li>每条来源的 URL、摘要与缺失字段</li><li>实际读取 URL、时间、HTTP 状态、原文片段与 SHA-256</li><li>记录版本、选源摘要与模型运行</li><li>四项 AI 能力运行与工具步骤</li><li>BYOK 确认单与配置代际</li></ul>
 <div class="notice">网页读取只发生在你批准的站点内；未读取的来源始终标为“手工”，不会伪装成已核验。</div></aside></form>"""
     return layout("新建调查记录", body, active="/app/packs/new")
 
@@ -250,14 +250,14 @@ def fetch_chip(source: dict[str, Any]) -> str:
     return f'<span class="chip {cls}">{e(fetch.get("label") or domain.fetcher.STATUS_LABEL.get(status, status))}</span>'
 
 
-def _source_table(title: str, rows: list[dict[str, Any]], record_id: str, *, excluded: bool = False) -> str:
+def _source_table(title: str, rows: list[dict[str, Any]], record_id: str, *, excluded: bool = False, candidate: bool = False) -> str:
     body = "".join(
         f'<tr><td class="mono cand-id">{e(item.get("id"))}</td><td><b>{e(item.get("title"))}</b><div class="tiny muted">{e(item.get("domain"))}</div></td>'
         f'<td class="small"><a href="{e(item.get("url"))}" rel="noreferrer">{e(item.get("url"))}</a></td><td>{e(item.get("priority"))}</td>'
         f'<td>{e("、".join(item.get("missing", [])) or "完整")}</td>'
         f'<td>{fetch_chip(item)}<div class="tiny muted">{e((item.get("fetch") or {}).get("fetched_at", ""))}</div>'
         f'<a class="tiny" href="/app/packs/{e(record_id)}/evidence/{e(item.get("id"))}">证据</a></td>'
-        f'<td>{e(item.get("reason", "采用")) if excluded else "采用"}</td></tr>'
+        f'<td>{e(item.get("reason", "待模型选择")) if excluded else ("候选，等待模型选择" if candidate else "采用")}</td></tr>'
         for item in rows
     ) or '<tr><td colspan="7" class="empty">无</td></tr>'
     return f"""<section class="card"><div class="section-head" style="margin-top:0"><h2>{e(title)}</h2><span class="chip">{len(rows)} 条</span></div>
@@ -278,32 +278,62 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
         f'<a class="btn small" href="/app/ai/pending/{e(item["id"])}">查看并确认</a></div>'
         for item in pendings
     )
+    routed = bool(result.get("model_routed"))
+    candidates = result.get("candidates", [])
+    route_findings = "".join(
+        f'<li><span class="mono">{e(item.get("source_id") or "-")}</span> · {e(item.get("finding"))}</li>'
+        for item in result.get("route_findings", [])
+    ) or '<li class="muted">模型没有额外 findings。</li>'
     capabilities = "".join(
         f'<form method="post" action="/app/packs/{e(record["id"])}/ai/{e(cap["key"])}" style="display:inline">'
-        f'<button class="btn {"amber" if cap["key"] == "observe" else "ghost"} small" type="submit" title="{e(cap["hint"])}">{e(cap["label"])}</button></form>'
+        f'<button class="btn {"amber" if cap["key"] == "observe" else "ghost"} small" type="submit" '
+        f'title="{e(cap["hint"])}"{" disabled" if cap["key"] != "judge" and not routed else ""}>{e(cap["label"])}</button></form>'
         for cap in domain.CAPABILITIES
+    )
+    if routed:
+        route_card = f"""<section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>正式模型选源</h2><span class="chip ok">已写入记录</span></div>
+<div class="pill-row"><span class="chip">{e(result.get("route_verdict"))}</span><span class="chip">风险 {e(result.get("route_risk"))}</span><span class="chip">置信 {e(result.get("route_confidence"))}</span><span class="chip mono">run {e(result.get("route_run_id"))}</span></div>
+<p class="muted">{e(result.get("route_summary"))}</p>
+<p class="tiny mono">route_digest {e(result.get("route_digest"))}</p>
+<ul class="small">{route_findings}</ul>
+<div class="split" style="margin-top:14px">{_source_table("正式采用来源", result.get("selected", []), record["id"])}
+{_source_table("模型舍弃来源", result.get("excluded", []), record["id"], excluded=True)}</div></section>"""
+    else:
+        route_card = f"""<section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>正式模型选源</h2><span class="chip warn">尚未完成</span></div>
+<div class="notice bad"><b>当前没有正式采用来源。</b>默认 local 规则不能完成核心任务；必须配置 BYOK 模型，由模型从候选中选定正式采用来源并逐条说明舍弃理由，校验通过后才写入记录。</div>
+<div class="actions"><form method="post" action="/app/packs/{e(record["id"])}/ai/judge" style="display:inline"><button class="btn amber" type="submit">运行模型选源</button></form><a class="btn quiet" href="/app/settings/ai">模型设置</a></div>
+{_source_table("候选来源", candidates, record["id"], candidate=True)}</section>"""
+    fetch_disabled = "" if routed else " disabled"
+    export_link = (
+        f'<a class="btn quiet small" href="/app/packs/{e(record["id"])}/export">导出 JSON</a>'
+        if routed
+        else '<span class="btn quiet small" aria-disabled="true" title="完成模型选源后才能导出">导出 JSON（待选源）</span>'
+    )
+    memo_block = (
+        f'<h3 style="margin-top:22px">备注</h3><form method="post" action="/app/packs/{e(record["id"])}/memo">'
+        f'<textarea name="memo" maxlength="500" style="min-height:90px">{e(result.get("memo", ""))}</textarea>'
+        '<button class="btn quiet small" type="submit" style="margin-top:10px">保存备注</button></form>'
+        if routed
+        else '<h3 style="margin-top:22px">备注</h3><div class="notice bad">完成模型选源后才能保存备注。</div>'
     )
     msg = f'<div class="notice good" role="status">{e(message)}</div>' if message else ""
     body = f"""
 <div class="section-head"><div><div class="eyebrow">Scout detail</div><h1>{e(result.get("topic"))}</h1>
 <div class="pill-row">{status_chip(result)}<span class="chip mono">{e(record["id"])} · v{record["version"]}</span><span class="chip">更新 {e(record["updated_at"])}</span></div>
 <p class="muted">来源上限 {e(result.get("limit"))} 条 · 采用 {e(result.get("selected_count"))} · 剩余 {e(result.get("remaining"))} · 使用率 {pct(result.get("utilization"))} · 缺失 {e(result.get("missing_count"))} 个字段</p></div>
-<div class="actions"><form method="post" action="/app/packs/{e(record["id"])}/fetch" style="display:inline"><button class="btn amber small" type="submit">读取批准来源</button></form><a class="btn quiet small" href="/app/packs/{e(record["id"])}/export">导出 JSON</a><a class="btn ghost small" href="/app/packs">返回列表</a></div></div>
+<div class="actions"><form method="post" action="/app/packs/{e(record["id"])}/fetch" style="display:inline"><button class="btn amber small" type="submit"{fetch_disabled}>读取批准来源</button></form>{export_link}<a class="btn ghost small" href="/app/packs">返回列表</a></div></div>
 {msg}<div class="meter" aria-label="来源使用率"><span style="width:{min(100, max(0, float(result.get('utilization',0))*100)):.1f}%"></span></div>
 <div class="pill-row" style="margin-top:12px">{checks}</div>
 <div class="notice"><b>读取范围：</b>{e("、".join(result.get("allowed_origins", [])) or "未设置")}。只发 GET，单页最多 64 KiB，连接、重定向和正文分片共享同一 4 秒总时限；跨站重定向、非文本响应和 HTTP 失败都会保留为异常证据，不会写成“已读取”。</div>
+{route_card}
 {pending_rows}
-<section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>四项能力</h2><span class="small muted">本地模式零外发；BYOK 先预览再确认</span></div>
+<section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>四项能力</h2><span class="small muted">BYOK 先预览再确认；解释、生成、观察须先完成模型选源</span></div>
 <div class="actions">{capabilities}</div>
 <div class="notice">“观察”会按工具实际结果分支：先看舍弃来源，有则读取首个来源，再核对规则并收口；没有舍弃则直接收口。</div></section>
-<div class="split" style="margin-top:18px">{_source_table("采用来源", result.get("selected", []), record["id"])}
-<aside class="card"><h2>重新收拢</h2><form method="post" action="/app/packs/{e(record["id"])}/act">
-<label for="source_limit">新来源上限</label><input id="source_limit" name="source_limit" type="number" min="1" max="50" value="{e(result.get("limit"))}">
-<button class="btn" type="submit" style="margin-top:12px">按新上限重收拢</button></form>
-<h3 style="margin-top:22px">备注</h3><form method="post" action="/app/packs/{e(record["id"])}/memo">
-<textarea name="memo" maxlength="500" style="min-height:90px">{e(result.get("memo", ""))}</textarea><button class="btn quiet small" type="submit" style="margin-top:10px">保存备注</button></form>
-<p class="tiny muted">保存会提升记录版本；之前的确认单随即失效。</p></aside></div>
-{_source_table("舍弃来源", result.get("excluded", []), record["id"], excluded=True)}
+<div class="split" style="margin-top:18px"><aside class="card"><h2>调整来源上限</h2>
+{'<form method="post" action="/app/packs/' + e(record["id"]) + '/act"><label for="source_limit">新来源上限</label><input id="source_limit" name="source_limit" type="number" min="1" max="50" value="' + e(result.get("limit")) + '"><button class="btn" type="submit" style="margin-top:12px">更新上限并重新等待模型</button></form>' if routed else '<div class="notice bad">完成模型选源后才能调整上限；调整后会清空正式采用结果并重新等待模型。</div>'}
+{memo_block}<p class="tiny muted">保存会提升记录版本；之前的确认单随即失效。</p></aside>
+<section class="card"><h2>当前状态</h2><p class="muted">{e(result.get("summary"))}</p><p class="small muted">正式结果只来自模型选源；候选事实、URL 和优先级由输入与规则校验保留。</p></section></div>
 <section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>AI 运行</h2><a href="/app/ai?record_id={e(record["id"])}">全部</a></div>
 <div class="table-wrap"><table><thead><tr><th>能力</th><th>提供方</th><th>模型</th><th>tokens</th><th>时间</th></tr></thead><tbody>{runs_rows}</tbody></table></div></section>"""
     return layout(result.get("topic", "调查记录"), body, active="/app/packs")
@@ -315,7 +345,7 @@ def page_ai(runs: list[dict[str, Any]]) -> str:
         f'<td>{e(run["provider"])}</td><td>{e(run["model"])}</td><td>{e(run["input_tokens"])} / {e(run["output_tokens"])}</td><td>{e(run["latency_ms"])} ms</td><td class="small muted">{e(run["created_at"])}</td></tr>'
         for run in runs
     ) or '<tr><td colspan="7" class="empty">还没有 AI 运行</td></tr>'
-    body = f"""<div class="section-head"><div><div class="eyebrow">Audit trail</div><h1>AI 记录</h1><p class="muted">本地与 BYOK 运行都在这里；确认前的请求在待确认页。</p></div></div>
+    body = f"""<div class="section-head"><div><div class="eyebrow">Audit trail</div><h1>AI 记录</h1><p class="muted">正式来源选源、解释、生成与观察都记录在这里；确认前的请求在待确认页。</p></div></div>
 <div class="card"><div class="table-wrap"><table><thead><tr><th>能力</th><th>调查记录</th><th>提供方</th><th>模型</th><th>输入 / 输出 tokens</th><th>延迟</th><th>时间</th></tr></thead><tbody>{rows}</tbody></table></div></div>"""
     return layout("AI 记录", body, active="/app/ai")
 
@@ -401,11 +431,11 @@ def page_settings(settings: dict[str, Any], message: str = "", error: str = "") 
 
 
 def page_help() -> str:
-    body = """<div class="section-head"><div><div class="eyebrow">Help</div><h1>使用说明</h1><p class="muted">从收拢到复核，再到有证据的外发确认。</p></div></div>
-<div class="grid g2"><section class="card"><h2>标准流程</h2><ol><li>新建调查记录，输入来源、批准站点与来源上限。</li><li>检查采用 / 舍弃与来源使用率。</li><li>点“读取批准来源”，在批准站点内读取原文并生成证据。</li><li>运行判断、解释、生成；观察会调用真实工具。</li><li>需要 BYOK 时，在设置中保存端点与 Key。</li><li>每次外发都在待确认页核对消息、Key 指纹与记录版本。</li><li>从详情页导出 JSON，或打开单条来源证据页复核。</li></ol></section>
-<section class="card"><h2>边界</h2><ul><li>只读取记录中批准的站点；默认只批准来源 URL 自己的站点。</li><li>跨站重定向、超时、HTTP 失败、非文本和超过 64 KiB 的响应都显式记为异常。</li><li>不自动重发结果未知的模型请求。</li><li>确认绑定记录版本、调查集合摘要、配置代际与发送内容摘要。</li><li>导出不包含 API Key。</li><li>手工来源不会被写成已读取。</li></ul></section></div>
-<section class="card" style="margin-top:18px"><h2>键盘与移动</h2><p class="small muted">Tab 可到达导航、表单、读取按钮、确认按钮；焦点有 3px 可见轮廓。页面在 1280、768、390、360 宽度下不产生水平滚动。</p>
-<div class="flow"><span>新建</span><span>→</span><span>收拢</span><span>→</span><span>读取</span><span>→</span><span>判断</span><span>→</span><span>预览</span><span>→</span><span>确认</span><span>→</span><span>导出</span></div></section>"""
+    body = """<div class="section-head"><div><div class="eyebrow">Help</div><h1>使用说明</h1><p class="muted">从候选事实到模型选源，再到有证据的外发确认。</p></div></div>
+<div class="grid g2"><section class="card"><h2>标准流程</h2><ol><li>新建调查记录，输入来源、批准站点与来源上限；系统只生成候选索引。</li><li>在详情页运行“模型选源”，由 BYOK 模型选定正式采用来源并逐条写明舍弃理由。</li><li>检查采用 / 舍弃、来源使用率与选源摘要。</li><li>点“读取批准来源”，在批准站点内读取原文并生成证据。</li><li>运行解释、生成；观察会按真实工具结果逐步分支。</li><li>每次外发都在待确认页核对消息、Key 指纹与记录版本。</li><li>从详情页导出 JSON，或打开单条来源证据页复核。</li></ol></section>
+<section class="card"><h2>边界</h2><ul><li>本地规则不能产出正式来源选源结果；必须配置 BYOK 模型。</li><li>模型只能从候选中选源并说明理由，不能改写 URL、标题或属性。</li><li>只读取记录中批准的站点；默认只批准来源 URL 自己的站点。</li><li>跨站重定向、超时、HTTP 失败、非文本和超过 64 KiB 的响应都显式记为异常。</li><li>不自动重发结果未知的模型请求。</li><li>确认绑定记录版本、候选集合摘要、配置代际与发送内容摘要；导出不包含 API Key。</li></ul></section></div>
+<section class="card" style="margin-top:18px"><h2>键盘与移动</h2><p class="small muted">Tab 可到达导航、表单、模型选源、读取按钮、确认按钮；焦点有 3px 可见轮廓。页面在 1280、768、390、360 宽度下不产生水平滚动。</p>
+<div class="flow"><span>新建</span><span>→</span><span>候选</span><span>→</span><span>模型选源</span><span>→</span><span>读取</span><span>→</span><span>解释/生成</span><span>→</span><span>预览</span><span>→</span><span>确认</span><span>→</span><span>导出</span></div></section>"""
     return layout("帮助", body, active="/help")
 
 

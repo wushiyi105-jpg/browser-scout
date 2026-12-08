@@ -7,7 +7,7 @@ import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app import domain, migrations, security
 
@@ -681,6 +681,7 @@ class Store:
         latency_ms: int = 0,
         input_tokens: int = 0,
         output_tokens: int = 0,
+        result_builder: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         run_id = ""
         with self._db() as conn:
@@ -721,6 +722,15 @@ class Store:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
             )
+            if result_builder is not None:
+                next_result = result_builder(current["record"]["result"], run_id)
+                updated = conn.execute(
+                    "UPDATE records SET result=?, updated_at=?, version=version+1 WHERE id=? AND version=?",
+                    (_json(next_result), _now(), record_id, current["record"]["version"]),
+                )
+                if updated.rowcount != 1:
+                    conn.rollback()
+                    raise RuntimeError("记录版本已变化，模型选源结果未写入")
             conn.execute(
                 "UPDATE ai_pending SET status='done',claim_token='',run_id=?,finished_at=? "
                 "WHERE id=? AND status='running' AND claim_token=?",

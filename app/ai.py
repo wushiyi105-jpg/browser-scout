@@ -13,6 +13,16 @@ SYSTEM = """你是 Browser Scout 的来源范围审阅助手。你只审阅给�
 可用工具：list_excluded、source_detail、field_policy、finish。
 最终必须调用 finish；在 finish 之前最多再调用两个工具。只输出一个 JSON 对象，不要 Markdown。"""
 
+SYSTEM_ROUTE = """你是 Browser Scout 的正式选源模型。规则只提供候选事实，不能替你决定正式采用来源。
+你必须只从候选来源中选择不超过来源上限的正式采用来源，并把所有未采用候选逐条放入 excluded，给出非空、可核对的中文理由。
+只输出一个 JSON 对象，不要 Markdown，不要编造候选 ID、URL、标题或属性。格式：
+{"verdict":"usable|needs_review|blocked","risk":"low|medium|high","confidence":0.0,"summary":"一句选源结论","selected":["候选ID"],"excluded":[{"source_id":"候选ID","reason":"为什么舍弃"}],"findings":[{"source_id":"候选ID","finding":"需要人核对的事实"}]}
+硬约束：selected 与 excluded 必须覆盖全部候选且不得重复、不得交叉；selected 数量不得超过来源上限；没有采用任何来源时 verdict 不得为 usable。候选事实只能引用，不得改写。"""
+
+
+def _system(capability: str) -> str:
+    return SYSTEM_ROUTE if capability == "judge" else SYSTEM
+
 
 def _context(store: Store, record: dict[str, Any], records: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     rows = records if records is not None else store.list(kind=domain.KIND, limit=500)
@@ -29,7 +39,7 @@ def _messages(
     payload = _context(store, record, records)
     payload.update({"capability": capability, "history": history or [], "tool_specs": domain.TOOL_SPECS})
     return [
-        {"role": "system", "content": SYSTEM},
+        {"role": "system", "content": _system(capability)},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
 
@@ -99,23 +109,14 @@ def preview(store: Store, record: dict[str, Any], capability: str) -> dict[str, 
     record = snapshot["record"]
     settings = snapshot["settings"]
     if settings["mode"] == "local":
-        output = (
-            domain.local_observe(record)
-            if capability == "observe"
-            else domain.local_output(capability, record, snapshot["records"])
-        )
-        run = store.save_run(
-            record["id"],
-            capability,
-            _context(store, record, snapshot["records"]),
-            output,
-            provider="local",
-            model="local-rules",
-            latency_ms=0,
-        )
-        return {"mode": "local", "capability": capability, "run": run}
+        raise ValueError("本地规则不能产出正式来源选源结果；请配置 BYOK 模型后重试")
     if not settings["has_key"]:
-        raise ValueError("BYOK 模式尚未保存 API Key")
+        raise ValueError("BYOK 模式尚未保存 API Key，模型任务不可用")
+    if capability == "judge":
+        if not domain._candidate_index(record["result"]):
+            raise ValueError("当前记录没有可路由候选来源")
+    elif not record["result"].get("model_routed"):
+        raise ValueError("请先完成模型选源，再运行解释、生成或观察")
     messages = _messages(record, capability, store, records=snapshot["records"])
     request = _request(record, snapshot["config"], messages)
     pending = store.create_pending(
@@ -207,7 +208,35 @@ def confirm(store: Store, pending_id: str, record_id: str) -> dict[str, Any]:
         store.fail_pending(pending_id, token, str(exc))
         raise
 
+    if pending["capability"] == "judge":
+        try:
+            payload = _extract_json(response.content)
+            record = _pending_record(pending)
+            plan = domain._plan_route(record["result"], payload)
+        except (ValueError, RuntimeError) as exc:
+            store.fail_pending(pending_id, token, str(exc))
+            raise
+        output = domain.route_output(plan)
+        run = store.finalize_pending(
+            pending_id,
+            token,
+            record_id,
+            input_data={"request": pending["request_json"]},
+            output=output,
+            provider="byok",
+            model=config["model_name"],
+            latency_ms=response.latency_ms,
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+            result_builder=lambda current, run_id: domain.apply_route(current, plan, run_id),
+        )
+        return {"done": True, "run": run}
+
     if pending["capability"] != "observe":
+        record = _pending_record(pending)
+        if not record["result"].get("model_routed"):
+            store.fail_pending(pending_id, token, "正式记录尚未完成模型选源")
+            raise ValueError("正式记录尚未完成模型选源")
         output = {"title": f"{pending['capability']} 结果", "body": response.content}
         run = store.finalize_pending(
             pending_id,
@@ -227,6 +256,8 @@ def confirm(store: Store, pending_id: str, record_id: str) -> dict[str, Any]:
         payload = _extract_json(response.content)
         action, args, reason = _validate_action(payload)
         record = _pending_record(pending)
+        if not record["result"].get("model_routed"):
+            raise ValueError("正式记录尚未完成模型选源")
         tool_result = domain.run_tool(record, action, args)
     except (ValueError, RuntimeError) as exc:
         store.fail_pending(pending_id, token, str(exc))

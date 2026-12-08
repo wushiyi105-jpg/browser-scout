@@ -12,11 +12,14 @@ from urllib.parse import urlparse
 from app import fetcher
 
 TITLE = "Browser Scout"
-TAGLINE = "把来源收进调查范围，读取批准页面，把 URL、取舍、缺失字段和原文证据留在同一条记录里。"
-VERSION = "0.2.2"
+TAGLINE = "先由模型从候选中选定正式来源并说明舍弃理由，再读取批准页面，把 URL、取舍、缺失字段和原文证据留在同一条记录里。"
+VERSION = "0.3.0"
 KIND = "scout_report"
+CORE_CAPABILITY = "judge"
 
 STATUS_LABEL = {
+    "awaiting_model": "待模型选源",
+    "routed": "已模型选源",
     "collected": "已收拢",
     "rescouted": "已重收拢",
     "needs_review": "待核对",
@@ -61,8 +64,8 @@ FIELDS = [
 ]
 ACTIONS = [{"value": "rescout", "label": "按新上限重收拢"}]
 CAPABILITIES = [
-    {"key": "judge", "label": "判断", "hint": "判断来源范围是否可信、是否有高优先级来源被舍弃"},
-    {"key": "explain", "label": "解释", "hint": "用 URL 与缺失字段解释每个来源为什么被采用或舍弃"},
+    {"key": "judge", "label": "判断 / 选源", "hint": "由模型从候选中选定正式采用来源，并逐条说明舍弃理由"},
+    {"key": "explain", "label": "解释", "hint": "用 URL 与缺失字段解释模型选定与舍弃的来源"},
     {"key": "generate", "label": "生成", "hint": "生成带 URL 出处的 Markdown 比较表与补证清单"},
     {"key": "observe", "label": "观察", "hint": "按工具实际结果逐步核对舍弃来源与字段规则"},
 ]
@@ -224,11 +227,16 @@ def _with_completeness(source: dict[str, Any], field_count: int) -> dict[str, An
     return item
 
 
-def _select(sources: list[dict[str, Any]], limit: int, field_count: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    ranked = sorted(
+def _ranked(sources: list[dict[str, Any]], field_count: int) -> list[dict[str, Any]]:
+    """Stable fact index for model routing; the order is not a formal decision."""
+    return sorted(
         [_with_completeness(item, field_count) for item in sources],
         key=lambda item: (-int(item["priority"]), len(item["missing"]), str(item["id"])),
     )
+
+
+def _select(sources: list[dict[str, Any]], limit: int, field_count: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    ranked = _ranked(sources, field_count)
     selected = ranked[:limit]
     excluded = [{**item, "reason": "超出上限"} for item in ranked[limit:]]
     return selected, excluded
@@ -303,6 +311,45 @@ def _result(
     }
 
 
+def _draft_result(
+    topic: str,
+    fields: list[str],
+    limit: int,
+    candidates: list[dict[str, Any]],
+    allowed_origins: list[str] | None = None,
+) -> dict[str, Any]:
+    allowed_origins = list(allowed_origins or [])
+    missing_count = sum(len(item.get("missing", [])) for item in candidates)
+    return {
+        "topic": topic,
+        "fields": fields,
+        "limit": limit,
+        "candidates": candidates,
+        "selected": [],
+        "excluded": [],
+        "selected_count": 0,
+        "remaining": limit,
+        "utilization": 0.0,
+        "missing_count": missing_count,
+        "status": "awaiting_model",
+        "summary": f"{topic}: 待模型从 {len(candidates)} 条候选中选定正式采用来源（上限 {limit} 条）",
+        "checks": _checks([], limit, missing_count, allowed_origins, candidates),
+        "allowed_origins": allowed_origins,
+        "fetch_summary": _fetch_counts(candidates),
+        "resolution": {},
+        "memo": "",
+        "markdown": "",
+        "model_routed": False,
+        "route_summary": "",
+        "route_verdict": "",
+        "route_risk": "",
+        "route_confidence": 0.0,
+        "route_findings": [],
+        "route_digest": "",
+        "route_run_id": "",
+    }
+
+
 def create(payload: dict[str, Any], existing: Any = None) -> dict[str, Any]:
     del existing
     topic = _text(payload.get("topic", ""), "调查主题", 120)
@@ -310,43 +357,206 @@ def create(payload: dict[str, Any], existing: Any = None) -> dict[str, Any]:
     fields = _fields(payload.get("fields", ""))
     sources = _sources(payload.get("sources", ""), fields)
     allowed_origins = _origins(payload.get("allow_origins", ""), sources)
-    selected, excluded = _select(sources, limit, len(fields))
-    return _result(topic, fields, limit, selected, excluded, allowed_origins)
+    candidates = _ranked(sources, len(fields))
+    return _draft_result(topic, fields, limit, candidates, allowed_origins)
+
+
+def _candidate_index(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    candidates = result.get("candidates")
+    if isinstance(candidates, list) and candidates:
+        return {str(item["id"]): item for item in candidates if isinstance(item, dict) and item.get("id")}
+    rows = [*result.get("selected", []), *result.get("excluded", [])]
+    return {str(item["id"]): item for item in rows if isinstance(item, dict) and item.get("id")}
+
+
+def _plan_route(result: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("模型选源结果必须是对象")
+    index = _candidate_index(result)
+    if not index:
+        raise ValueError("当前记录没有可路由候选")
+    limit = int(result.get("limit", 0))
+    if limit < 1:
+        raise ValueError("来源上限非法")
+
+    verdict = str(payload.get("verdict", "")).strip()
+    if verdict not in {"usable", "needs_review", "blocked"}:
+        raise ValueError("模型 verdict 必须是 usable、needs_review 或 blocked")
+    risk = str(payload.get("risk", "")).strip()
+    if risk not in {"low", "medium", "high"}:
+        raise ValueError("模型 risk 必须是 low、medium 或 high")
+    try:
+        confidence = float(payload.get("confidence", 0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("模型 confidence 必须是数字") from exc
+    if not 0 <= confidence <= 1:
+        raise ValueError("模型 confidence 必须在 0 到 1 之间")
+    summary = _text(payload.get("summary", ""), "模型选源摘要", 500)
+
+    raw_selected = payload.get("selected")
+    if not isinstance(raw_selected, list):
+        raise ValueError("模型 selected 必须是来源 ID 数组")
+    selected_ids: list[str] = []
+    for value in raw_selected:
+        source_id = str(value or "").strip()
+        if not source_id or source_id not in index:
+            raise ValueError(f"模型选择了不存在的候选来源：{source_id or '(空)'}")
+        if source_id in selected_ids:
+            raise ValueError(f"模型重复选择来源：{source_id}")
+        selected_ids.append(source_id)
+    if len(selected_ids) > limit:
+        raise ValueError(f"模型选择 {len(selected_ids)} 条，超过来源上限 {limit}")
+
+    raw_excluded = payload.get("excluded")
+    if not isinstance(raw_excluded, list):
+        raise ValueError("模型 excluded 必须是对象数组")
+    excluded_rows: list[dict[str, Any]] = []
+    excluded_ids: list[str] = []
+    for item in raw_excluded:
+        if not isinstance(item, dict):
+            raise ValueError("excluded 的每一项必须是对象")
+        source_id = str(item.get("source_id") or item.get("id") or "").strip()
+        if not source_id or source_id not in index:
+            raise ValueError(f"模型舍弃了不存在的候选来源：{source_id or '(空)'}")
+        if source_id in excluded_ids:
+            raise ValueError(f"模型重复舍弃来源：{source_id}")
+        reason = str(item.get("reason", "")).strip()
+        if not reason or len(reason) > 300:
+            raise ValueError(f"舍弃来源 {source_id} 必须给出 1 到 300 字理由")
+        excluded_ids.append(source_id)
+        source = index[source_id]
+        excluded_rows.append({**source, "reason": reason})
+
+    overlap = set(selected_ids) & set(excluded_ids)
+    if overlap:
+        raise ValueError(f"来源不能同时采用和舍弃：{'、'.join(sorted(overlap))}")
+    covered = set(selected_ids) | set(excluded_ids)
+    if covered != set(index):
+        missing = sorted(set(index) - covered)
+        extra = sorted(covered - set(index))
+        detail = "、".join([*missing, *extra])
+        raise ValueError(f"模型必须覆盖全部候选来源，未覆盖或越界：{detail}")
+    if not selected_ids and verdict == "usable":
+        raise ValueError("没有采用任何来源时 verdict 不能是 usable")
+
+    selected_rows = [index[source_id] for source_id in selected_ids]
+    missing_count = sum(len(item.get("missing", [])) for item in selected_rows)
+    route_summary = f"{result.get('topic', '来源调查')}: 模型采用 {len(selected_rows)}/{limit} 条，舍弃 {len(excluded_rows)} 条；{summary}"
+    status = "routed" if selected_rows and verdict != "blocked" else "needs_review"
+    findings = payload.get("findings", [])
+    if not isinstance(findings, list):
+        raise ValueError("模型 findings 必须是数组")
+    clean_findings: list[dict[str, str]] = []
+    for item in findings:
+        if not isinstance(item, dict):
+            raise ValueError("findings 的每一项必须是对象")
+        finding = str(item.get("finding", "")).strip()
+        if not finding:
+            continue
+        clean_findings.append({"source_id": str(item.get("source_id", "")).strip(), "finding": finding[:300]})
+    route_digest = digest(
+        {
+            "selected": selected_ids,
+            "excluded": [{"source_id": item["id"], "reason": item["reason"]} for item in excluded_rows],
+            "verdict": verdict,
+            "risk": risk,
+            "confidence": confidence,
+            "summary": summary,
+        }
+    )
+    return {
+        "selected": selected_rows,
+        "excluded": excluded_rows,
+        "selected_ids": selected_ids,
+        "excluded_ids": excluded_ids,
+        "selected_count": len(selected_rows),
+        "missing_count": missing_count,
+        "status": status,
+        "verdict": verdict,
+        "risk": risk,
+        "confidence": confidence,
+        "summary": summary,
+        "route_summary": route_summary[:500],
+        "findings": clean_findings,
+        "route_digest": route_digest,
+    }
+
+
+def route_output(plan: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "title": "模型选源结果",
+        "verdict": plan["verdict"],
+        "risk": plan["risk"],
+        "confidence": plan["confidence"],
+        "summary": plan["summary"],
+        "selected": plan["selected_ids"],
+        "excluded": [{"source_id": item["id"], "reason": item["reason"]} for item in plan["excluded"]],
+        "findings": plan["findings"],
+        "route_digest": plan["route_digest"],
+    }
+
+
+def apply_route(result: dict[str, Any], plan: dict[str, Any], run_id: str) -> dict[str, Any]:
+    updated = copy.deepcopy(result)
+    updated["selected"] = copy.deepcopy(plan["selected"])
+    updated["excluded"] = copy.deepcopy(plan["excluded"])
+    updated["selected_count"] = plan["selected_count"]
+    updated["remaining"] = max(0, int(updated.get("limit", 0)) - plan["selected_count"])
+    updated["utilization"] = round(plan["selected_count"] / int(updated["limit"]), 4) if int(updated["limit"]) else 0.0
+    updated["missing_count"] = plan["missing_count"]
+    updated["status"] = plan["status"]
+    updated["summary"] = plan["route_summary"]
+    updated["checks"] = _checks(
+        updated["selected"],
+        int(updated["limit"]),
+        plan["missing_count"],
+        updated.get("allowed_origins", []),
+        updated.get("candidates", []),
+    )
+    updated["fetch_summary"] = _fetch_counts(updated.get("candidates", []))
+    updated["model_routed"] = True
+    updated["route_summary"] = plan["summary"]
+    updated["route_verdict"] = plan["verdict"]
+    updated["route_risk"] = plan["risk"]
+    updated["route_confidence"] = plan["confidence"]
+    updated["route_findings"] = plan["findings"]
+    updated["route_digest"] = plan["route_digest"]
+    updated["route_run_id"] = run_id
+    return updated
 
 
 def act(record: dict[str, Any], action: str, form: dict[str, Any]) -> dict[str, Any]:
     if action != "rescout":
         raise ValueError("未知操作")
-    raw_limit = form.get("source_limit", form.get("note", record["result"].get("limit", 0)))
-    limit = _int(raw_limit, "来源上限", 1, _MAX_LIMIT)
     result = record["result"]
+    if not result.get("model_routed"):
+        raise ValueError("请先完成模型选源，再调整来源上限")
+    raw_limit = form.get("source_limit", form.get("note", result.get("limit", 0)))
+    limit = _int(raw_limit, "来源上限", 1, _MAX_LIMIT)
     fields = list(result.get("fields", []))
-    sources = [
-        {key: value for key, value in item.items() if key not in {"reason", "completeness"}}
-        for item in [*result.get("selected", []), *result.get("excluded", [])]
-    ]
-    selected, excluded = _select(sources, limit, len(fields))
-    updated = _result(
+    candidates = list(_candidate_index(result).values())
+    updated = _draft_result(
         str(result.get("topic", "")),
         fields,
         limit,
-        selected,
-        excluded,
+        candidates,
         result.get("allowed_origins", []),
     )
-    updated["status"] = "rescouted"
     updated["memo"] = result.get("memo", "")
-    updated["summary"] = f"{updated['topic']}: 采用 {len(selected)}/{limit} 条来源，{updated['missing_count']} 个缺失字段（已重收拢）"
+    updated["summary"] = f"{updated['summary']}（上限已更新，重新等待模型选源）"
     return updated
 
 
 def save_memo(record: dict[str, Any], form: dict[str, Any]) -> dict[str, Any]:
+    result = record["result"]
+    if not result.get("model_routed"):
+        raise ValueError("请先完成模型选源，再保存备注")
     memo = str(form.get("memo", "")).strip()
     if len(memo) > 500:
         raise ValueError("备注不能超过 500 个字符")
-    result = dict(record["result"])
-    result["memo"] = memo
-    return result
+    updated = dict(result)
+    updated["memo"] = memo
+    return updated
 
 
 def fetch_sources(record: dict[str, Any], *, timeout: float = 4.0, max_sources: int = 20) -> dict[str, Any]:
@@ -355,7 +565,10 @@ def fetch_sources(record: dict[str, Any], *, timeout: float = 4.0, max_sources: 
     Each source keeps its own status, final URL, timestamp, hash and excerpt.
     Manual input is preserved but never presented as a page read.
     """
-    result = copy.deepcopy(record["result"])
+    result = record["result"]
+    if not result.get("model_routed"):
+        raise ValueError("请先完成模型选源，再读取批准来源")
+    result = copy.deepcopy(result)
     origins = list(result.get("allowed_origins") or [])
     targets = [*result.get("selected", []), *result.get("excluded", [])]
     for index, source in enumerate(targets):
@@ -425,6 +638,7 @@ def snapshot(result: dict[str, Any]) -> dict[str, Any]:
         "topic": result.get("topic"),
         "fields": result.get("fields", []),
         "limit": result.get("limit"),
+        "candidates": result.get("candidates", []),
         "selected": result.get("selected", []),
         "excluded": result.get("excluded", []),
         "selected_count": result.get("selected_count"),
@@ -438,6 +652,14 @@ def snapshot(result: dict[str, Any]) -> dict[str, Any]:
         "resolution": result.get("resolution", {}),
         "memo": result.get("memo", ""),
         "markdown": result.get("markdown", ""),
+        "model_routed": bool(result.get("model_routed", False)),
+        "route_summary": result.get("route_summary", ""),
+        "route_verdict": result.get("route_verdict", ""),
+        "route_risk": result.get("route_risk", ""),
+        "route_confidence": result.get("route_confidence", 0.0),
+        "route_findings": result.get("route_findings", []),
+        "route_digest": result.get("route_digest", ""),
+        "route_run_id": result.get("route_run_id", ""),
     }
 
 
@@ -621,7 +843,7 @@ def local_output(capability: str, record: dict[str, Any], records: list[dict[str
 
 
 TOOL_SPECS = [
-    {"name": "list_excluded", "description": "列出当前调查因来源上限被舍弃的来源", "args": {}},
+    {"name": "list_excluded", "description": "列出模型正式选源时舍弃的当前调查来源", "args": {}},
     {"name": "source_detail", "description": "读取一条来源的 URL、标题、优先级、属性、缺失字段与采用状态", "args": {"id": "string"}},
     {"name": "field_policy", "description": "读取来源上限、优先级、URL 与缺失字段规则", "args": {}},
     {"name": "finish", "description": "结束观察并给出结论", "args": {}},
@@ -654,11 +876,11 @@ def run_tool(record: dict[str, Any], tool: str, args: dict[str, Any] | None = No
         return {
             "tool": tool,
             "rules": [
-                "采用来源数不得超过来源上限",
-                "先按优先级，再按缺失字段少、ID 排序",
-                "超出上限的来源必须进入舍弃列表并说明原因",
+                "正式采用来源只能由模型从候选中选定，规则只建立事实索引和硬校验",
+                "模型选源不得超过来源上限，所有候选必须进入采用或舍弃之一，不得遗漏",
+                "舍弃来源必须逐条给出非空理由；URL 和优先级等事实只能沿用候选，不得由模型改写",
                 "高优先级来源被舍弃或采用来源缺字段时，必须由人确认是提高上限还是补证",
-                "重收拢必须保留同一批来源，不静默新增或丢失",
+                "重收拢必须保留同一批候选，不静默新增或丢失，并重新等待模型选源",
                 "每条采用来源必须保留 http/https URL",
                 "只有记录中批准的站点可读取；跨站重定向、超时、体积超限和非文本响应必须显式记为异常",
                 "读取证据必须保留实际 URL、获取时间、HTTP 状态、内容摘要与 SHA-256；手工录入不得伪装成已读取",
@@ -719,4 +941,7 @@ def demo() -> dict[str, Any]:
             ),
         }
     )
-    return {"created": created, "action": act({"result": created}, "rescout", {"source_limit": "1"})}
+    return {
+        "created": created,
+        "note": "CLI demo stops at awaiting_model: no synthetic or rule-based result is presented as formal model routing.",
+    }

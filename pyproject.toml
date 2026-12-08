@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "browser-scout"
-version = "0.2.2"
+version = "0.3.0"
 description = "带来源上限、出处证据、四项模型能力与逐次确认的限定来源调查工作台"
 requires-python = ">=3.10"
 dependencies = ["cryptography>=42"]

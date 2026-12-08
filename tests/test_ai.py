@@ -35,20 +35,45 @@ def byok(store, **overrides):
     return store.save_settings(values, api_key=overrides.pop("api_key", "sk-test-secret"))
 
 
-def test_local_preview_persists_all_four_capabilities(tmp_path):
+def route_plan(record, selected=None, excluded=None):
+    candidates = list(record["result"].get("candidates", []))
+    selected = list(selected or [candidates[0]["id"]])
+    if excluded is None:
+        excluded = [
+            {"source_id": item["id"], "reason": "按字段完整度与任务范围暂不采用"}
+            for item in candidates
+            if item["id"] not in selected
+        ]
+    return {
+        "verdict": "needs_review" if excluded else "usable",
+        "risk": "medium" if excluded else "low",
+        "confidence": 0.91,
+        "summary": "模型根据字段完整度和来源事实选定正式采用来源",
+        "selected": selected,
+        "excluded": excluded,
+        "findings": [{"source_id": selected[0], "finding": "采用来源仍需在读取后核对页面原文"}] if selected else [],
+    }
+
+
+def routed(store, record):
+    plan = route_plan(record)
+    route = domain._plan_route(record["result"], plan)
+    result = domain.apply_route(record["result"], route, "seed-route-run")
+    return store.update_result(record["id"], result, record["version"])
+
+
+def test_local_preview_is_explicitly_unavailable(tmp_path):
     store = Store(tmp_path / "app.db")
     record = make_pack(store)
     for capability in ("judge", "explain", "generate", "observe"):
-        outcome = ai.preview(store, record, capability)
-        assert outcome["mode"] == "local"
-        assert outcome["run"]["provider"] == "local"
-        assert outcome["run"]["record_id"] == record["id"]
-    assert len(store.list_runs(record["id"])) == 4
+        with pytest.raises(ValueError, match="本地规则"):
+            ai.preview(store, record, capability)
+    assert store.list_runs(record["id"]) == []
 
 
 def test_byok_preview_freezes_complete_target_and_hides_key(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
-    record = make_pack(store)
+    record = routed(store, make_pack(store))
     byok(store, base_url="https://example.invalid/v1/chat/completions", max_output_tokens="321", timeout_seconds="7")
 
     def explode(**kwargs):
@@ -70,7 +95,7 @@ def test_byok_preview_freezes_complete_target_and_hides_key(tmp_path, monkeypatc
     assert "sk-test-secret" not in json.dumps(pending, ensure_ascii=False)
 
 
-def test_byok_judge_confirm_saves_run(tmp_path, monkeypatch):
+def test_byok_judge_confirm_writes_formal_route_and_run(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
     record = make_pack(store)
     byok(store)
@@ -79,20 +104,55 @@ def test_byok_judge_confirm_saves_run(tmp_path, monkeypatch):
         assert kwargs["api_key"] == "sk-test-secret"
         assert kwargs["base_url"] == "https://example.invalid/v1"
         assert kwargs["model"] == "synthetic"
-        return ModelResult("风险可控", 10, 4, 12)
+        return ModelResult(json.dumps(route_plan(record), ensure_ascii=False), 10, 4, 12)
 
     monkeypatch.setattr(ai.model, "complete", fake)
     pending = ai.preview(store, record, "judge")["pending"]
     result = ai.confirm(store, pending["id"], record["id"])
     assert result["done"] is True
-    assert result["run"]["output"]["body"] == "风险可控"
+    assert result["run"]["output"]["title"] == "模型选源结果"
+    routed_record = store.get(record["id"])
+    assert routed_record["result"]["model_routed"] is True
+    assert routed_record["result"]["selected_count"] == 1
+    assert routed_record["result"]["route_run_id"] == result["run"]["id"]
+    assert routed_record["version"] == record["version"] + 1
     assert store.get_pending(pending["id"])["status"] == "done"
     assert store.remote_attempts_today() == 1
 
 
+def test_two_model_plans_change_formal_selection_and_digest(tmp_path, monkeypatch):
+    store = Store(tmp_path / "app.db")
+    first = make_pack(store, limit="2")
+    second = make_pack(store, limit="2")
+    byok(store)
+    plans = [
+        route_plan(first, selected=["crm-a", "crm-b"], excluded=[]),
+        route_plan(second, selected=["crm-b"], excluded=[{"source_id": "crm-a", "reason": "只保留官方高优先级来源"}]),
+    ]
+
+    def fake(**kwargs):
+        plan = plans[calls["n"]]
+        calls["n"] += 1
+        return ModelResult(json.dumps(plan, ensure_ascii=False), 5, 3, 8)
+
+    monkeypatch.setattr(ai.model, "complete", fake)
+    calls = {"n": 0}
+    first_pending = ai.preview(store, first, "judge")["pending"]
+    ai.confirm(store, first_pending["id"], first["id"])
+    second_pending = ai.preview(store, second, "judge")["pending"]
+    ai.confirm(store, second_pending["id"], second["id"])
+    left = store.get(first["id"])["result"]
+    right = store.get(second["id"])["result"]
+    assert [item["id"] for item in left["selected"]] == ["crm-a", "crm-b"]
+    assert [item["id"] for item in right["selected"]] == ["crm-b"]
+    assert left["route_digest"] != right["route_digest"]
+    assert left["status"] == "routed"
+    assert right["status"] == "routed"
+
+
 def test_observe_branches_on_actual_tool_results(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
-    record = make_pack(store)
+    record = routed(store, make_pack(store))
     byok(store)
     calls = {"n": 0}
 
@@ -134,7 +194,7 @@ def test_observe_branches_on_actual_tool_results(tmp_path, monkeypatch):
 
 def test_observe_clean_branch_uses_two_steps(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
-    record = make_pack(store, limit="1", sources="crm-a | https://a.example/pricing | A CRM | 官方定价页 | 5 | price=99;seat=5")
+    record = routed(store, make_pack(store, limit="1", sources="crm-a | https://a.example/pricing | A CRM | 官方定价页 | 5 | price=99;seat=5"))
     byok(store)
 
     def fake(**kwargs):
@@ -157,7 +217,7 @@ def test_observe_clean_branch_uses_two_steps(tmp_path, monkeypatch):
 
 def test_unknown_tool_fails_pending(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
-    record = make_pack(store)
+    record = routed(store, make_pack(store))
     byok(store)
 
     def fake(**kwargs):
@@ -272,7 +332,7 @@ def test_record_change_during_call_leaves_no_orphan_run(tmp_path, monkeypatch):
 
 def test_tampered_pending_messages_are_rejected_before_send(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
-    record = make_pack(store)
+    record = routed(store, make_pack(store))
     byok(store)
     pending = ai.preview(store, record, "observe")["pending"]
     with sqlite3.connect(tmp_path / "app.db") as conn:
@@ -286,7 +346,7 @@ def test_tampered_pending_messages_are_rejected_before_send(tmp_path, monkeypatc
 
 def test_step_config_change_blocks_next_and_recomputes_send_digest(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
-    record = make_pack(store)
+    record = routed(store, make_pack(store))
     byok(store)
     calls = {"n": 0}
 
@@ -310,7 +370,11 @@ def test_daily_limit_blocks_claim_not_preview(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
     record = make_pack(store)
     byok(store, daily_limit="1")
-    monkeypatch.setattr(ai.model, "complete", lambda **kwargs: ModelResult("ok", 1, 1, 1))
+    monkeypatch.setattr(
+        ai.model,
+        "complete",
+        lambda **kwargs: ModelResult(json.dumps(route_plan(record), ensure_ascii=False), 1, 1, 1),
+    )
     first = ai.preview(store, record, "judge")["pending"]
     ai.confirm(store, first["id"], record["id"])
     second = ai.preview(store, record, "judge")["pending"]
@@ -329,6 +393,7 @@ def test_missing_key_is_reported(tmp_path):
 
 def test_actual_synthetic_http_request_matches_preview(tmp_path):
     captured = {}
+    content = {"value": ""}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -341,7 +406,7 @@ def test_actual_synthetic_http_request_matches_preview(tmp_path):
             )
             payload = json.dumps(
                 {
-                    "choices": [{"message": {"content": "synthetic http ok"}}],
+                    "choices": [{"message": {"content": content["value"]}}],
                     "usage": {"prompt_tokens": 7, "completion_tokens": 3},
                 }
             ).encode()
@@ -362,6 +427,7 @@ def test_actual_synthetic_http_request_matches_preview(tmp_path):
         record = make_pack(store)
         base_url = f"http://127.0.0.1:{httpd.server_port}/v1"
         byok(store, base_url=base_url, model_name="synthetic-http", max_output_tokens="123")
+        content["value"] = json.dumps(route_plan(record), ensure_ascii=False)
         pending = ai.preview(store, record, "judge")["pending"]
         run = ai.confirm(store, pending["id"], record["id"])["run"]
         assert captured["path"] == "/v1/chat/completions"
@@ -369,7 +435,8 @@ def test_actual_synthetic_http_request_matches_preview(tmp_path):
         assert captured["body"]["model"] == pending["preview"]["model"]
         assert captured["body"]["max_tokens"] == pending["preview"]["max_tokens"]
         assert captured["body"]["messages"] == pending["preview"]["messages"]
-        assert run["output"]["body"] == "synthetic http ok"
+        assert run["output"]["title"] == "模型选源结果"
+        assert run["output"]["selected"] == ["crm-a"]
         assert store.remote_attempts_today() == 1
     finally:
         httpd.shutdown()
@@ -398,10 +465,11 @@ def test_confirm_fault_after_run_insert_rolls_back_and_resume_does_not_resend(tm
     record = make_pack(store)
     byok(store)
     calls = {"n": 0}
+    plan = domain._plan_route(record["result"], route_plan(record))
 
     def fake(**kwargs):
         calls["n"] += 1
-        return ModelResult("风险可控", 2, 1, 3)
+        return ModelResult(json.dumps(route_plan(record), ensure_ascii=False), 2, 1, 3)
 
     monkeypatch.setattr(ai.model, "complete", fake)
     pending = ai.preview(store, record, "judge")["pending"]
@@ -423,13 +491,15 @@ def test_confirm_fault_after_run_insert_rolls_back_and_resume_does_not_resend(tm
         failed["claim_token"],
         record["id"],
         input_data={"request": failed["request_json"]},
-        output={"title": "judge 结果", "body": "风险可控"},
+        output=domain.route_output(plan),
         provider="byok",
         model=failed["config_snapshot"]["model_name"],
+        result_builder=lambda current, run_id: domain.apply_route(current, plan, run_id),
     )
     assert calls["n"] == 1
     assert len(store.list_runs(record["id"])) == 1
     assert store.get_pending(pending["id"])["status"] == "done"
+    assert store.get(record["id"])["result"]["route_run_id"] == run["id"]
     again = store.finalize_pending(
         failed["id"],
         failed["claim_token"],
@@ -445,7 +515,7 @@ def test_confirm_fault_after_run_insert_rolls_back_and_resume_does_not_resend(tm
 
 def test_observe_final_fault_rolls_back_and_resume_does_not_resend(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
-    record = make_pack(store)
+    record = routed(store, make_pack(store))
     byok(store)
     calls = {"n": 0}
 

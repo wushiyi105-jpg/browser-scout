@@ -401,6 +401,34 @@ def test_finalize_is_atomic_and_idempotent(tmp_path):
     assert len(store.list_runs(record["id"])) == 1
 
 
+def test_finalize_with_result_builder_updates_record_and_run_together(tmp_path):
+    store = Store(tmp_path / "app.db")
+    record = make_pack(store)
+    byok(store)
+    pending = create_pending(store, record, capability="judge")
+    claimed = store.claim_pending(pending["id"], record["id"])
+
+    def builder(current, run_id):
+        return {**current, "model_routed": True, "route_run_id": run_id}
+
+    run = store.finalize_pending(
+        pending["id"],
+        claimed["claim_token"],
+        record["id"],
+        input_data={"request": claimed["request_json"]},
+        output={"title": "选源结果", "route_digest": "d" * 64},
+        provider="byok",
+        model="synthetic",
+        result_builder=builder,
+    )
+    updated = store.get(record["id"])
+    assert updated["version"] == record["version"] + 1
+    assert updated["result"]["model_routed"] is True
+    assert updated["result"]["route_run_id"] == run["id"]
+    assert len(store.list_runs(record["id"])) == 1
+    assert store.get_pending(pending["id"])["status"] == "done"
+
+
 def _inject_done_update_failure(path):
     conn = sqlite3.connect(path)
     conn.execute(

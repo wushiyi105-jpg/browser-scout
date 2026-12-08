@@ -65,6 +65,9 @@ def export_payload(store: Store, record: dict[str, Any]) -> dict[str, Any]:
             "result": record["result"],
         },
         "overview": domain.scout_overview(store.list(kind=domain.KIND, limit=500)),
+        "model_routed": bool(record["result"].get("model_routed")),
+        "route_run_id": record["result"].get("route_run_id", ""),
+        "route_digest": record["result"].get("route_digest", ""),
         "runs": [
             {
                 "id": run["id"],
@@ -186,6 +189,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         if len(parts) == 4 and parts[:2] == ["app", "packs"] and parts[3] == "export":
             record = _record_or_404(store, parts[2])
+            if not record["result"].get("model_routed"):
+                return _json(409, {"error": "正式记录尚未完成模型选源，不能导出", "model_routed": False})
             data = json.dumps(export_payload(store, record), ensure_ascii=False, indent=2).encode("utf-8")
             headers = {"Content-Type": "application/json; charset=utf-8"}
             if not query.get("inline"):
@@ -224,14 +229,14 @@ class Handler(BaseHTTPRequestHandler):
                 {key: form.get(key, "") for key in ("topic", "source_limit", "fields", "sources", "allow_origins")},
                 result,
             )
-            return _redirect(f"/app/packs/{item['id']}")
+            return _redirect(f"/app/packs/{item['id']}?message=" + urllib.parse.quote("记录已创建，等待模型从候选中选定正式采用来源"))
         if len(parts) == 4 and parts[:2] == ["app", "packs"] and parts[3] in {"act", "memo", "fetch"}:
             record = _record_or_404(store, parts[2])
             try:
                 if parts[3] == "act":
                     result = domain.act(record, form.get("action", "rescout"), form)
                     item = store.update_result(record["id"], result, record["version"])
-                    return _redirect(f"/app/packs/{item['id']}?message=" + urllib.parse.quote("已按新来源上限重收拢"))
+                    return _redirect(f"/app/packs/{item['id']}?message=" + urllib.parse.quote("已更新来源上限，重新等待模型选源"))
                 if parts[3] == "fetch":
                     result = domain.fetch_sources(record)
                     item = store.update_result(record["id"], result, record["version"])
@@ -258,8 +263,6 @@ class Handler(BaseHTTPRequestHandler):
                     400,
                     ui.page_detail(record, store.list_runs(record["id"]), store.list_pending(record["id"]), str(exc)),
                 )
-            if outcome["mode"] == "local":
-                return _redirect(f"/app/ai/runs/{outcome['run']['id']}")
             return _redirect(f"/app/ai/pending/{outcome['pending']['id']}")
         if len(parts) == 5 and parts[:2] == ["app", "ai"] and parts[2] == "pending" and parts[4] == "confirm":
             pending = store.get_pending(parts[3])
