@@ -102,7 +102,12 @@ footer{border-top:1px solid var(--line);padding:22px 0;color:var(--muted);font-s
 .split{grid-template-columns:1fr}.sticky{position:static}.g3{grid-template-columns:1fr 1fr}}
 @media(max-width:680px){.wrap{width:min(100% - 24px,1180px)}.g2,.g3,.g4,.kpis{grid-template-columns:1fr}
 h1{font-size:36px}nav{width:100%;gap:10px;margin-left:0}nav a{font-size:13px}
-th,td{padding:9px 6px;font-size:13px}.cand-id{white-space:nowrap}.candidate-table th:nth-child(3),.candidate-table td:nth-child(3),.candidate-table th:nth-child(4),.candidate-table td:nth-child(4),.candidate-table th:nth-child(5),.candidate-table td:nth-child(5){display:none}}
+th,td{padding:9px 6px;font-size:13px}.cand-id{white-space:nowrap}.candidate-table th:nth-child(3),.candidate-table td:nth-child(3),.candidate-table th:nth-child(4),.candidate-table td:nth-child(4),.candidate-table th:nth-child(5),.candidate-table td:nth-child(5){display:none}
+.candidate-table thead{display:none}.candidate-table,.candidate-table tbody,.candidate-table tr,.candidate-table td{display:block;width:100%}
+.candidate-table tr{border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:12px}
+.candidate-table td{border:0;padding:4px 0}
+.candidate-table td:before{content:attr(data-label);display:block;font-size:11px;font-weight:750;letter-spacing:.06em;color:var(--muted);margin-bottom:2px}
+.candidate-table td .tiny.muted,.candidate-table td.empty:before{display:none}}
 @media(max-width:380px){h1{font-size:32px}.card{padding:15px}.btn{padding:8px 11px}}
 """
 
@@ -252,12 +257,12 @@ def fetch_chip(source: dict[str, Any]) -> str:
 
 def _source_table(title: str, rows: list[dict[str, Any]], record_id: str, *, excluded: bool = False, candidate: bool = False) -> str:
     body = "".join(
-        f'<tr><td class="mono cand-id">{e(item.get("id"))}</td><td><b>{e(item.get("title"))}</b><div class="tiny muted">{e(item.get("domain"))}</div></td>'
-        f'<td class="small"><a href="{e(item.get("url"))}" rel="noreferrer">{e(item.get("url"))}</a></td><td>{e(item.get("priority"))}</td>'
-        f'<td>{e("、".join(item.get("missing", [])) or "完整")}</td>'
-        f'<td>{fetch_chip(item)}<div class="tiny muted">{e((item.get("fetch") or {}).get("fetched_at", ""))}</div>'
+        f'<tr><td class="mono cand-id" data-label="ID">{e(item.get("id"))}</td><td data-label="来源"><b>{e(item.get("title"))}</b><div class="tiny muted">{e(item.get("domain"))}</div></td>'
+        f'<td class="small" data-label="URL"><a href="{e(item.get("url"))}" rel="noreferrer">{e(item.get("url"))}</a></td><td data-label="优先级">{e(item.get("priority"))}</td>'
+        f'<td data-label="缺失">{e("、".join(item.get("missing", [])) or "完整")}</td>'
+        f'<td data-label="读取">{fetch_chip(item)}<div class="tiny muted">{e((item.get("fetch") or {}).get("fetched_at", ""))}</div>'
         f'<a class="tiny" href="/app/packs/{e(record_id)}/evidence/{e(item.get("id"))}">证据</a></td>'
-        f'<td>{e(item.get("reason", "待模型选择")) if excluded else ("候选，等待模型选择" if candidate else "采用")}</td></tr>'
+        f'<td data-label="状态 / 原因">{e(item.get("reason", "待模型选择")) if excluded else ("候选，等待模型选择" if candidate else "采用")}</td></tr>'
         for item in rows
     ) or '<tr><td colspan="7" class="empty">无</td></tr>'
     return f"""<section class="card"><div class="section-head" style="margin-top:0"><h2>{e(title)}</h2><span class="chip">{len(rows)} 条</span></div>
